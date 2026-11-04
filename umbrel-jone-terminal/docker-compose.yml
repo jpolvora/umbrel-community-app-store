@@ -1,0 +1,14 @@
+services:
+  app_proxy:
+    environment:
+      APP_HOST: umbrel-jone-terminal_server_1
+      APP_PORT: 7681
+
+  server:
+    image: tsl0922/ttyd:1.7.8@sha256:07b31849387b0824f3e6fbf7932ea9923a64fb10335a1451e205d42433666d07
+    restart: on-failure
+    # Host access is the product: nsenter needs the host PID namespace and full
+    # capabilities to enter the host mount, UTS, IPC, network, and PID namespaces.
+    privileged: true
+    pid: host
+    command: ttyd -W nsenter -t 1 -m -u -i -n -p -- su -l umbrel

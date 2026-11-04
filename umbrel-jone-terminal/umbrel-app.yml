@@ -1,0 +1,37 @@
+manifestVersion: 1
+id: umbrel-jone-terminal
+storage:
+  dataRoot: data
+category: developer
+name: Terminal
+version: "1.2.0"
+tagline: Full web terminal for your Umbrel host
+description: >-
+  **Security warning:** Terminal gives anyone who can open it full command-line
+  access to your Umbrel host as the `umbrel` user. That includes the live Umbrel
+  install, app data, and Docker configuration. Install it only if you need that
+  access and trust everyone who can sign in to your Umbrel.
+
+
+  Terminal opens a browser-based shell from the Umbrel home screen, so you can
+  run commands on your server without SSH, a separate terminal app, or extra
+  setup.
+
+
+  The app runs with host access by design. It uses the host PID namespace and
+  enters the host environment, so it cannot be sandboxed from the rest of your
+  device. Keep Umbrel login and 2FA enabled, and do not expose the app through
+  a public route.
+releaseNotes: ""
+developer: jpolvora
+website: https://github.com/jpolvora/umbrel-community-app-store
+dependencies: []
+repo: https://github.com/jpolvora/umbrel-community-app-store
+support: https://github.com/jpolvora/umbrel-community-app-store/issues
+port: 3560
+gallery: []
+path: ""
+defaultUsername: ""
+defaultPassword: ""
+submitter: jpolvora
+submission: https://github.com/jpolvora/umbrel-community-app-store

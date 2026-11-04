@@ -1,17 +1,42 @@
-## Umbrel Community App Store Template
+# umbrel-jone Community App Store
 
-This repository is a template to create an Umbrel Community App Store. These additional app stores allow developers to distribute applications without submitting to the [Official Umbrel App Store](https://github.com/getumbrel/umbrel-apps).
+A community app store for [umbrelOS](https://umbrel.com). Add this repository as a
+community app store to install the apps below.
 
-## How to use:
+Store URL: `https://github.com/jpolvora/umbrel-community-app-store`
 
-1. Start by clicking the "Use this template" button located above.
-2. Assign an ID and name to your app store within the `umbrel-app-store.yml` file. This file specifies two important attributes:
-    - `id` - Acts as a unique prefix for every app within your Community App Store. You must start your application's ID with your app store's ID. For instance, in this template, the app store ID is `sparkles`, and there's an app named `hello world`. Consequently, the app's ID should be: `sparkles-hello-world`.
-    - `name` - This is the name of the Community App Store displayed in the umbrelOS UI.
-3. Change the name of the `sparkles-hello-world` folder to match your app's ID. The app ID is for you to decide. For example, if your app store ID is `whistles`, and your app is named My Video Downloader, you could set its app ID to `whistles-my-video-downloader`, and rename the folder accordingly.
-4. Next, enter your app's listing details in the `whistles-my-video-downloader/umbrel-app.yml`. These are displayed in the umbrelOS UI.
-5. Include the necessary Docker services in `whistles-my-video-downloader/docker-compose.yml`.
-6. That's it! Your Community App Store, featuring your unique app, is now set up and ready to go. To use your Community App Store, you can add its GitHub url the umbrelOS user interface as shown in the following demo:
+## Apps
 
+| App | ID | Description |
+| --- | --- | --- |
+| Terminal | `umbrel-jone-terminal` | Browser-based terminal with full access to the Umbrel host as the `umbrel` user. |
 
-https://user-images.githubusercontent.com/10330103/197889452-e5cd7e96-3233-4a09-b475-94b754adc7a3.mp4
+## Install
+
+1. Open the App Store on your Umbrel.
+2. Choose **Add Community App Store** (under the App Store menu).
+3. Paste the store URL above and confirm.
+4. Install **Terminal** from the umbrel-jone App Store.
+
+## Terminal security warning
+
+Terminal is a host administration tool, not a sandbox. It runs with host access
+by design and opens a shell as the `umbrel` user, which can read and change the
+live Umbrel install, app data, and Docker configuration.
+
+- Keep Umbrel login and 2FA enabled.
+- Do not expose the app through a public route or port forward.
+- Only install it if you need host-level command-line access and trust every
+  Umbrel user who can open the app.
+
+## Repository layout
+
+Each top-level directory is one app package and contains an `umbrel-app.yml`
+manifest plus a `docker-compose.yml`.
+
+- `umbrel-app-store.yml` — community app store metadata. The store ID is
+  `umbrel-jone`, so every app ID starts with `umbrel-jone-`.
+- `umbrel-jone-terminal/` — the Terminal app package.
+
+Packages in this store follow Umbrel's app packaging rules: pinned multi-arch
+images, `app_proxy` routing, and declared, product-essential host access.
