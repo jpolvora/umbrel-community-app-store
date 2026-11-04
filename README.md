@@ -9,7 +9,7 @@ Store URL: `https://github.com/jpolvora/umbrel-community-app-store`
 
 | App | ID | Description |
 | --- | --- | --- |
-| Terminal | `umbrel-jone-terminal` | Browser-based terminal with full access to the Umbrel host as the `umbrel` user. |
+| Terminal | `umbrel-jone-terminal` | Password-protected browser terminal with full access to the Umbrel host as the `umbrel` user. |
 
 ## Install
 
@@ -24,10 +24,16 @@ Terminal is a host administration tool, not a sandbox. It runs with host access
 by design and opens a shell as the `umbrel` user, which can read and change the
 live Umbrel install, app data, and Docker configuration.
 
-- Keep Umbrel login and 2FA enabled.
+Terminal requires its own per-install password. Umbrel generates the password
+and shows it on the Terminal app page; sign in with username `umbrel` and that
+password when the browser prompts. Terminal checks the password itself and does
+not use the Umbrel login redirect, so the app also opens cleanly through
+Tailscale HTTPS or another reverse proxy.
+
+- Keep Umbrel login and 2FA enabled for the rest of your device.
 - Do not expose the app through a public route or port forward.
-- Only install it if you need host-level command-line access and trust every
-  Umbrel user who can open the app.
+- Only install it if you need host-level command-line access and trust everyone
+  who has the Terminal password.
 
 ## Repository layout
 

@@ -3,6 +3,10 @@ services:
     environment:
       APP_HOST: umbrel-jone-terminal_server_1
       APP_PORT: 7681
+      # Terminal has its own password prompt. Skip the Umbrel login redirect so
+      # the app also opens cleanly through Tailscale HTTPS or another reverse
+      # proxy, where Umbrel's separate login port is not available.
+      PROXY_AUTH_ADD: "false"
 
   server:
     image: tsl0922/ttyd:1.7.8@sha256:07b31849387b0824f3e6fbf7932ea9923a64fb10335a1451e205d42433666d07
@@ -11,4 +15,8 @@ services:
     # capabilities to enter the host mount, UTS, IPC, network, and PID namespaces.
     privileged: true
     pid: host
-    command: ttyd -W nsenter -t 1 -m -u -i -n -p -- su -l umbrel
+    # Require Terminal's own per-install password before starting a host shell.
+    # Umbrel shows this password on the app page. It replaces the Umbrel login
+    # redirect for this app, so it also works through Tailscale HTTPS or another
+    # reverse proxy.
+    command: ttyd -W -c "umbrel:${APP_PASSWORD}" nsenter -t 1 -m -u -i -n -p -- su -l umbrel
