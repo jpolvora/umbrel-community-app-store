@@ -10,13 +10,19 @@ Store URL: `https://github.com/jpolvora/umbrel-community-app-store`
 | App | ID | Description |
 | --- | --- | --- |
 | Terminal | `umbrel-jone-terminal` | Password-protected browser terminal with full access to the Umbrel host as the `umbrel` user. |
+| Portainer Agent | `umbrel-jone-portainer-agent` | Connects the Portainer app to the Umbrel host Docker engine over Umbrel's internal Docker network. |
 
 ## Install
 
 1. Open the App Store on your Umbrel.
 2. Choose **Add Community App Store** (under the App Store menu).
 3. Paste the store URL above and confirm.
-4. Install **Terminal** from the umbrel-jone App Store.
+4. Install the app you need (**Terminal** or **Portainer Agent**) from the
+   umbrel-jone App Store.
+
+**Portainer Agent** requires the **Portainer** app. Install Portainer first, then
+install **Portainer Agent** and connect it in Portainer as a Docker Standalone
+Agent environment at `portainer-agent:9001`.
 
 ## Terminal security warning
 
@@ -35,6 +41,20 @@ Tailscale HTTPS or another reverse proxy.
 - Only install it if you need host-level command-line access and trust everyone
   who has the Terminal password.
 
+## Portainer Agent security warning
+
+Portainer Agent gives Portainer full control of the host Docker daemon, which is
+effectively root access to your Umbrel. Anyone who can use the Portainer
+environment can start, stop, or delete containers and mount host paths.
+
+The agent is attached only to Umbrel's internal Docker network; port 9001 is not
+published on your LAN. Connect to it from Portainer at `portainer-agent:9001`.
+
+- Keep Portainer behind Umbrel login and 2FA.
+- Do not port-forward Portainer or expose the agent to the internet.
+- Only install it if you need host-level Docker management and trust everyone
+  who can access Portainer.
+
 ## Repository layout
 
 Each top-level directory is one app package and contains an `umbrel-app.yml`
@@ -43,6 +63,7 @@ manifest plus a `docker-compose.yml`.
 - `umbrel-app-store.yml` — community app store metadata. The store ID is
   `umbrel-jone`, so every app ID starts with `umbrel-jone-`.
 - `umbrel-jone-terminal/` — the Terminal app package.
+- `umbrel-jone-portainer-agent/` — the Portainer Agent app package.
 
 Packages in this store follow Umbrel's app packaging rules: pinned multi-arch
 images, `app_proxy` routing, and declared, product-essential host access.

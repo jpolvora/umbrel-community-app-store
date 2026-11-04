@@ -1,0 +1,43 @@
+manifestVersion: 1
+id: umbrel-jone-portainer-agent
+storage:
+  dataRoot: data
+category: developer
+name: Portainer Agent
+icon: https://raw.githubusercontent.com/jpolvora/umbrel-community-app-store/master/umbrel-jone-portainer-agent/icon.svg
+version: "2.45.3"
+tagline: Connect Portainer to the Umbrel host Docker engine
+description: >-
+  **Security warning:** Portainer Agent gives Portainer full control of the host
+  Docker daemon. That is effectively root access to your Umbrel: anyone who can
+  use the Portainer environment can start, stop, or delete containers and mount
+  host paths. Install it only if you need host-level Docker management and trust
+  everyone who can access Portainer.
+
+
+  The app runs the official Portainer agent and attaches it only to Umbrel's
+  internal Docker network. It does not publish port 9001 on your LAN. The
+  Portainer app connects to it at `portainer-agent:9001`.
+
+
+  Open the app from your Umbrel home screen for a live status check and setup
+  instructions. In Portainer, go to **Environments → Add environment → Docker
+  Standalone → Agent**, enter `portainer-agent:9001`, and connect.
+
+
+  This app requires the Portainer app. It mounts the host Docker socket and host
+  volumes so the agent can manage the host engine and browse volumes.
+releaseNotes: ""
+developer: jpolvora
+website: https://github.com/jpolvora/umbrel-community-app-store
+dependencies:
+  - portainer
+repo: https://github.com/jpolvora/umbrel-community-app-store
+support: https://github.com/jpolvora/umbrel-community-app-store/issues
+port: 3561
+gallery: []
+path: ""
+defaultUsername: ""
+defaultPassword: ""
+submitter: jpolvora
+submission: https://github.com/jpolvora/umbrel-community-app-store
