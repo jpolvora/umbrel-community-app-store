@@ -97,6 +97,16 @@ class FakeServer:
                 outer.requests.append(record)
                 route = outer._routes.get((self.command, parsed.path))
                 if route is None:
+                    # Wildcard fallback: keys like ("GET", "/api/v1/repos/jone/*").
+                    for (method, pattern), handler in outer._routes.items():
+                        if (
+                            method == self.command
+                            and pattern.endswith("/*")
+                            and parsed.path.startswith(pattern[:-1])
+                        ):
+                            route = handler
+                            break
+                if route is None:
                     status, payload = 404, {"message": "not found"}
                 else:
                     status, payload = route(record)
@@ -110,6 +120,7 @@ class FakeServer:
             do_GET = _dispatch
             do_POST = _dispatch
             do_PUT = _dispatch
+            do_DELETE = _dispatch
 
             def log_message(self, *args):
                 pass

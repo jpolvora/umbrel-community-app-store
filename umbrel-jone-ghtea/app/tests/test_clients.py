@@ -73,14 +73,22 @@ class TestGiteaClient(unittest.TestCase):
             return 404, {"message": "repo does not exist"}
 
         def create_repo(record):
-            self.state["created"].append(record["body"])
+            self.state["created"].append({"body": record["body"], "path": record["path"]})
             self.state["exists"] = True
             return 201, {"name": record["body"]["name"]}
+
+        def delete_repo(record):
+            self.state["created"].append({"body": None, "path": record["path"]})
+            self.state["exists"] = False
+            return 204, {}
 
         self.fake = support.FakeServer({
             ("GET", "/api/v1/user"): user,
             ("GET", "/api/v1/repos/jone/demo"): get_repo,
-            ("POST", "/api/v1/repos"): create_repo,
+            ("POST", "/api/v1/user/repos"): create_repo,
+            ("GET", "/api/v1/orgs/myorg"): lambda record: (200, {"login": "myorg"}),
+            ("POST", "/api/v1/orgs/myorg/repos"): create_repo,
+            ("DELETE", "/api/v1/repos/*"): delete_repo,
         })
         self.addCleanup(self.fake.stop)
         self.client = GiteaClient(self.fake.base_url, token="good-token", owner="jone")
@@ -88,12 +96,23 @@ class TestGiteaClient(unittest.TestCase):
     def test_connection_and_exists_flow(self):
         self.assertEqual(self.client.test_connection(), "jone")
         self.assertFalse(self.client.repo_exists("jone", "demo"))
-        self.client.create_repo("demo", private=True, description="mirror")
+        self.client.create_repo("demo", private=True, description="mirror", owner="jone")
         self.assertTrue(self.client.repo_exists("jone", "demo"))
         self.assertEqual(
             self.state["created"],
-            [{"name": "demo", "private": True, "description": "mirror"}],
+            [{"body": {"name": "demo", "private": True, "description": "mirror"},
+              "path": "/api/v1/user/repos"}],
         )
+
+    def test_create_repo_org_path(self):
+        self.client.test_connection()
+        self.client.create_repo("x", owner="myorg")
+        self.assertEqual(self.state["created"][-1]["path"], "/api/v1/orgs/myorg/repos")
+
+    def test_delete_repo(self):
+        self.client.delete_repo("jone", "demo")
+        self.assertEqual(self.state["created"][-1]["path"], "/api/v1/repos/jone/demo")
+        self.assertFalse(self.state["exists"])
 
     def test_push_url(self):
         self.assertEqual(

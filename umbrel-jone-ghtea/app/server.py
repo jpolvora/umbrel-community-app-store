@@ -286,6 +286,8 @@ def _make_handler(ctx):
                     return self._handle_selection()
                 if method == "POST" and path == "/api/sync":
                     return self._handle_sync()
+                if method == "POST" and path == "/api/test/sync":
+                    return self._handle_test_sync()
                 if method == "PUT" and path == "/api/schedule":
                     return self._handle_put_schedule()
                 raise HttpProblem(404, f"no route for {method} {path}")
@@ -391,6 +393,15 @@ def _make_handler(ctx):
             if not ctx.engine.try_start(repos, "manual"):
                 raise HttpProblem(409, "A sync is already running.")
             return self._send_json(202, {"started": True, "count": len(repos), "trigger": "manual"})
+
+        def _handle_test_sync(self):
+            if not store.get_config("github_token"):
+                raise HttpProblem(400, "Save a GitHub token before running the test sync.")
+            if not (store.get_config("gitea_base_url") and store.get_config("gitea_owner") and store.get_config("gitea_token")):
+                raise HttpProblem(400, "Configure the Gitea target (URL, owner, token) before running the test sync.")
+            if not ctx.engine.try_start_dry_run():
+                raise HttpProblem(409, "A sync or dry-run is already running.")
+            return self._send_json(202, {"started": True, "dry_run": True})
 
         def _handle_put_schedule(self):
             body = self._read_json()

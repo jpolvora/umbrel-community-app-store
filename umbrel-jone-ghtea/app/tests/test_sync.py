@@ -14,7 +14,7 @@ class TestSyncEngine(unittest.TestCase):
         root = self.tmp.name
         self.work, self.source_bare = support.make_source_repo(root)
         self.target_bare = os.path.join(root, "target", "demo.git")
-        self.state = {"exists": False, "creates": 0}
+        self.state = {"exists": False, "creates": 0, "deleted": []}
 
         def user(record):
             return 200, {"login": "jone"}
@@ -32,12 +32,23 @@ class TestSyncEngine(unittest.TestCase):
             self.state["exists"] = True
             return 201, {"name": "demo"}
 
+        def delete_repo(record):
+            self.state["deleted"].append(record["path"])
+            self.state["exists"] = False
+            return 204, {}
+
         self.fake = support.FakeServer({
             ("GET", "/api/v1/user"): user,
             ("GET", "/api/v1/repos/jone/demo"): get_repo,
-            ("POST", "/api/v1/repos"): create_repo,
+            ("GET", "/api/v1/repos/jone/*"): get_repo,
+            ("POST", "/api/v1/user/repos"): create_repo,
+            ("DELETE", "/api/v1/repos/*"): delete_repo,
         })
         self.addCleanup(self.fake.stop)
+        self.gh_fake = support.FakeServer({
+            ("GET", "/user"): lambda record: (200, {"login": "jone"}),
+        })
+        self.addCleanup(self.gh_fake.stop)
 
         self.store = Store(os.path.join(root, "g.sqlite3"))
         self.addCleanup(self.store.close)
@@ -47,7 +58,8 @@ class TestSyncEngine(unittest.TestCase):
         self.store.set_config("github_token", "github-test-token")
 
         self.engine = SyncEngine(
-            self.store, tmp_root=os.path.join(root, "clones"), op_timeout=120
+            self.store, tmp_root=os.path.join(root, "clones"), op_timeout=120,
+            github_api_base=self.gh_fake.base_url,
         )
         self.engine.push_url_override = lambda owner, name: self.target_bare
         self.repo = {
@@ -92,6 +104,35 @@ class TestSyncEngine(unittest.TestCase):
         self.assertNotIn("gitea-test-token", runs["jone/nope"]["detail"])
         # The good repo still synced despite the earlier failure.
         self.assertEqual(support.ref_map(self.target_bare), support.ref_map(self.source_bare))
+
+    def test_dry_run_with_cached_repo(self):
+        self.store.upsert_repos([self.repo])
+        summary = self.engine.run_dry_run()
+        self.assertTrue(summary["ok"], summary)
+        self.assertTrue(summary["probe_deleted"])
+        self.assertTrue(summary["probe"].startswith("jone/ghtea-dryrun-probe-"))
+        self.assertEqual(self.state["creates"], 1)
+        self.assertEqual(
+            self.state["deleted"],
+            ["/api/v1/repos/" + summary["probe"]],
+        )
+        # The push really landed in the (fake) target before deletion.
+        self.assertEqual(support.ref_map(self.target_bare), support.ref_map(self.source_bare))
+        runs = self.store.list_runs()
+        self.assertEqual(runs[0]["trigger"], "dry-run")
+        self.assertEqual(runs[0]["status"], "success")
+        self.assertIn("probe deleted", runs[0]["detail"])
+        self.assertNotIn("github-test-token", runs[0]["detail"])
+        self.assertNotIn("gitea-test-token", runs[0]["detail"])
+        self.assertFalse(os.path.exists(
+            os.path.join(self.tmp.name, "clones", "dry-run-source.git")
+        ))
+
+    def test_dry_run_with_synthetic_source(self):
+        summary = self.engine.run_dry_run()
+        self.assertTrue(summary["ok"], summary)
+        self.assertTrue(any("synthetic" in s for s in summary["steps"]))
+        self.assertTrue(summary["probe_deleted"])
 
 
 if __name__ == "__main__":

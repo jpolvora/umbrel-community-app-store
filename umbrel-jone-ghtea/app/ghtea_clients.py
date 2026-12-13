@@ -123,6 +123,7 @@ class GiteaClient:
         self.token = token
         self.owner = owner
         self.timeout = timeout
+        self._login = ""
 
     @property
     def api_base(self):
@@ -136,7 +137,8 @@ class GiteaClient:
             "GET", f"{self.api_base}/user",
             token=self.token, auth="token", timeout=self.timeout,
         )
-        return (data or {}).get("login", "")
+        self._login = (data or {}).get("login", "")
+        return self._login
 
     def repo_exists(self, owner, name):
         owner_q = urllib.parse.quote(owner, safe="")
@@ -152,11 +154,36 @@ class GiteaClient:
                 return False
             raise
 
-    def create_repo(self, name, private=False, description=""):
+    def create_repo(self, name, private=False, description="", owner=None):
         body = {"name": name, "private": bool(private)}
         if description:
             body["description"] = description
+        # Real Gitea has no POST /api/v1/repos: repositories are created
+        # under the authenticated user, an organization, or (admins) any user.
+        path = "/user/repos"
+        if owner:
+            login = self._login or self.test_connection()
+            if owner != login:
+                quoted = urllib.parse.quote(owner, safe="")
+                try:
+                    _request(
+                        "GET", f"{self.api_base}/orgs/{quoted}",
+                        token=self.token, auth="token", timeout=self.timeout,
+                    )
+                    path = f"/orgs/{quoted}/repos"
+                except ApiError as exc:
+                    if exc.status != 404:
+                        raise
+                    path = f"/admin/users/{quoted}/repos"
         return _request(
-            "POST", f"{self.api_base}/repos",
+            "POST", f"{self.api_base}{path}",
             token=self.token, auth="token", body=body, timeout=self.timeout,
+        )
+
+    def delete_repo(self, owner, name):
+        owner_q = urllib.parse.quote(owner, safe="")
+        name_q = urllib.parse.quote(name, safe="")
+        return _request(
+            "DELETE", f"{self.api_base}/repos/{owner_q}/{name_q}",
+            token=self.token, auth="token", timeout=self.timeout,
         )

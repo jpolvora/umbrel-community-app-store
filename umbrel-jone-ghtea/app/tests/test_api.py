@@ -18,7 +18,7 @@ class TestApi(unittest.TestCase):
         root = self.tmp.name
         self.work, self.source_bare = support.make_source_repo(root)
         self.target_bare = os.path.join(root, "target", "demo.git")
-        self.state = {"exists": False, "creates": 0}
+        self.state = {"exists": False, "creates": 0, "deleted": None}
 
         def gh_user(record):
             if record["headers"].get("Authorization") == "Bearer good-token":
@@ -50,6 +50,16 @@ class TestApi(unittest.TestCase):
             self.state["exists"] = True
             return 201, {"name": "demo"}
 
+        def gt_get_any(record):
+            if self.state["exists"]:
+                return 200, {"name": "probe"}
+            return 404, {"message": "not found"}
+
+        def gt_delete(record):
+            self.state["deleted"] = record["path"]
+            self.state["exists"] = False
+            return 204, {}
+
         self.gh_fake = support.FakeServer({
             ("GET", "/user"): gh_user,
             ("GET", "/user/repos"): gh_repos,
@@ -57,7 +67,9 @@ class TestApi(unittest.TestCase):
         self.gt_fake = support.FakeServer({
             ("GET", "/api/v1/user"): gt_user,
             ("GET", "/api/v1/repos/jone/demo"): gt_get,
-            ("POST", "/api/v1/repos"): gt_create,
+            ("GET", "/api/v1/repos/jone/*"): gt_get_any,
+            ("POST", "/api/v1/user/repos"): gt_create,
+            ("DELETE", "/api/v1/repos/*"): gt_delete,
         })
         self.addCleanup(self.gh_fake.stop)
         self.addCleanup(self.gt_fake.stop)
@@ -216,6 +228,26 @@ class TestApi(unittest.TestCase):
         runs = self.ctx.store.list_runs(5)
         self.assertEqual(runs[0]["status"], "success")
         self.assertEqual(self.state["creates"], 1)
+        self.assertEqual(support.ref_map(self.target_bare), support.ref_map(self.source_bare))
+
+    def test_dry_run_requires_config(self):
+        status, data = self.req("POST", "/api/test/sync", {})
+        self.assertEqual(status, 400)
+        self.assertIn("GitHub token", data["error"])
+
+    def test_dry_run_end_to_end(self):
+        self.configure_all()
+        self.select_demo()
+        status, data = self.req("POST", "/api/test/sync", {})
+        self.assertEqual((status, data.get("dry_run")), (202, True))
+        self.assertTrue(self.wait_runs_done(1))
+        runs = self.ctx.store.list_runs(5)
+        self.assertEqual(runs[0]["trigger"], "dry-run")
+        self.assertEqual(runs[0]["status"], "success")
+        self.assertIn("probe deleted", runs[0]["detail"])
+        probe = runs[0]["repo_full_name"]
+        self.assertTrue(probe.startswith("jone/ghtea-dryrun-probe-"))
+        self.assertEqual(self.state["deleted"], "/api/v1/repos/" + probe)
         self.assertEqual(support.ref_map(self.target_bare), support.ref_map(self.source_bare))
 
     def test_schedule_validation_widget_and_tick(self):

@@ -109,6 +109,37 @@ class SyncEngine:
             self._running = False
             self._lock.release()
 
+    def try_start_dry_run(self):
+        """Start a background dry-run; return False when work is already running."""
+        if not self._lock.acquire(blocking=False):
+            return False
+        self._running = True
+        thread = threading.Thread(target=self._run_dry_run_background, daemon=True)
+        thread.start()
+        return True
+
+    def run_dry_run(self):
+        """Blocking dry-run (used by tests). Returns a summary dict."""
+        if not self._lock.acquire(blocking=False):
+            raise RuntimeError("sync already running")
+        self._running = True
+        try:
+            return self._dry_run_locked()
+        finally:
+            self._running = False
+            self.current_repo = None
+            self._lock.release()
+
+    def _run_dry_run_background(self):
+        try:
+            self._dry_run_locked()
+        except Exception as exc:  # never let the worker thread die silently
+            print(f"[ghtea] dry-run aborted: {redact(str(exc), self._secrets())}", flush=True)
+        finally:
+            self._running = False
+            self.current_repo = None
+            self._lock.release()
+
     def _run_background(self, repos, trigger):
         try:
             self._run_all_locked(repos, trigger)
@@ -148,6 +179,145 @@ class SyncEngine:
         self.current_repo = None
         return {"results": results}
 
+    def _dry_run_locked(self):
+        """Validate the full source->target path against a disposable probe repo.
+
+        Clones the first selected (or cached) GitHub repository — or a
+        synthetic local repo when the cache is empty — pushes it to a
+        temporary probe repository on Gitea, verifies it there, then
+        deletes the probe. Real target repositories are never touched.
+        """
+        steps = []
+        probe_name = f"ghtea-dryrun-probe-{int(time.time())}"
+        probe_full = ""
+        run_id = None
+        probe_created = False
+        probe_deleted = False
+        error_text = ""
+        gitea = None
+        owner = ""
+        source_dir = os.path.join(self.tmp_root, "dry-run-source.git")
+        try:
+            gitea, owner, _ = self._gitea_client()
+            github_token = self._github_token()
+            secrets = self._secrets()
+            gh_login = GitHubClient(
+                self.github_api_base, token=github_token
+            ).test_connection()
+            steps.append(f"github ok ({gh_login})")
+            gt_login = gitea.test_connection() or owner
+            steps.append(f"gitea ok ({gt_login})")
+            probe_full = f"{owner}/{probe_name}"
+            self.current_repo = f"dry-run {probe_full}"
+            run_id = self.store.start_run(probe_full, "dry-run")
+            os.makedirs(self.tmp_root, exist_ok=True)
+            shutil.rmtree(source_dir, ignore_errors=True)
+            repos = self.store.selected_repos() or self.store.cached_repos()
+            if repos:
+                src = repos[0]
+                steps.append(f"source {src['full_name']}")
+                self._git(
+                    ["clone", "--mirror", src["clone_url"], source_dir],
+                    username="x-access-token",
+                    password=github_token,
+                    secrets=secrets,
+                )
+                steps.append("source clone ok")
+            else:
+                steps.append("source synthetic local repo")
+                self._make_synthetic_source(source_dir)
+            gitea.create_repo(
+                probe_name,
+                private=True,
+                description="ghtea dry-run probe - automatically deleted",
+                owner=owner,
+            )
+            probe_created = True
+            steps.append(f"created probe {probe_full}")
+            if self.push_url_override:
+                push_url = self.push_url_override(owner, probe_name)
+            else:
+                push_url = gitea.push_url(owner, probe_name)
+            self._git(
+                ["-C", source_dir, "push", "--mirror", push_url],
+                username=gt_login,
+                password=gitea.token,
+                secrets=secrets,
+            )
+            steps.append("push ok")
+            if not gitea.repo_exists(owner, probe_name):
+                raise GitError("probe repository not found after push")
+            steps.append("probe verified on gitea")
+        except Exception as exc:
+            error_text = redact(str(exc), self._secrets())[:1000]
+        finally:
+            if probe_created and gitea is not None:
+                try:
+                    gitea.delete_repo(owner, probe_name)
+                    probe_deleted = True
+                    steps.append("probe deleted")
+                except Exception as exc:
+                    steps.append(
+                        f"probe NOT deleted ({probe_full}) - delete it manually: "
+                        f"{redact(str(exc), self._secrets())[:200]}"
+                    )
+            shutil.rmtree(source_dir, ignore_errors=True)
+            shutil.rmtree(source_dir + "-work", ignore_errors=True)
+        if error_text:
+            steps.append(f"failed: {error_text}")
+        detail = "; ".join(steps)
+        if run_id is not None:
+            self.store.finish_run(
+                run_id, "success" if not error_text else "failed", detail[:1000]
+            )
+        else:
+            print(f"[ghtea] dry-run aborted: {detail}", flush=True)
+        self.current_repo = None
+        return {
+            "ok": not error_text,
+            "probe": probe_full,
+            "probe_deleted": probe_deleted,
+            "steps": steps,
+            "error": error_text or None,
+        }
+
+    def _make_synthetic_source(self, bare_dir):
+        work = bare_dir + "-work"
+        shutil.rmtree(work, ignore_errors=True)
+        shutil.rmtree(bare_dir, ignore_errors=True)
+        os.makedirs(work)
+        env = dict(os.environ)
+        env.update(
+            {
+                "GIT_AUTHOR_NAME": "ghtea dry-run",
+                "GIT_AUTHOR_EMAIL": "ghtea@localhost",
+                "GIT_COMMITTER_NAME": "ghtea dry-run",
+                "GIT_COMMITTER_EMAIL": "ghtea@localhost",
+            }
+        )
+
+        def run(args, cwd=None):
+            try:
+                subprocess.run(
+                    [self.git_bin, "-c", "protocol.file.allow=always", *args],
+                    cwd=cwd,
+                    env=env,
+                    check=True,
+                    capture_output=True,
+                    text=True,
+                    timeout=self.op_timeout,
+                )
+            except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError) as exc:
+                raise GitError(f"could not create synthetic source repo ({exc})") from None
+
+        run(["init", "-b", "main"], cwd=work)
+        with open(os.path.join(work, "README.md"), "w") as fh:
+            fh.write("# ghtea dry-run probe source\n")
+        run(["add", "."], cwd=work)
+        run(["commit", "-m", "ghtea dry-run probe source"], cwd=work)
+        run(["clone", "--bare", work, bare_dir])
+        shutil.rmtree(work, ignore_errors=True)
+
     def _sync_one(self, repo, gitea, owner, github_token, gitea_username, clone_dir, secrets):
         name = repo["name"]
         exists = gitea.repo_exists(owner, name)
@@ -157,6 +327,7 @@ class SyncEngine:
                 name,
                 private=bool(repo.get("private")),
                 description=f"Mirrored from GitHub by ghtea: {repo['full_name']}",
+                owner=owner,
             )
             created = True
         os.makedirs(self.tmp_root, exist_ok=True)

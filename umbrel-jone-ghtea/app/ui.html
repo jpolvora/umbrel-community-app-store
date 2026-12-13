@@ -80,6 +80,7 @@
       <strong id="run-state">Idle</strong>
       <span class="meta" id="server-time"></span>
       <span style="flex:1"></span>
+      <button id="dry-run" type="button" title="Creates a temporary probe repository on Gitea, pushes a clone of your first selected (or first cached) GitHub repository to it, verifies it, then deletes the probe. Your real repositories are never touched.">Test sync (dry-run)</button>
       <button id="sync-all" class="primary" type="button">Sync selected now</button>
     </div>
   </section>
@@ -415,6 +416,7 @@
         $('run-state').className = '';
       }
       $('sync-all').disabled = st.running || savedSelection.size === 0 || isSelectionDirty();
+      $('dry-run').disabled = st.running;
       if (!runs.length) {
         $('runs').innerHTML = '<p class="hint">No runs yet.</p>';
         return;
@@ -518,6 +520,17 @@
     renderRepos();
   });
   $('sync-all').addEventListener('click', function () { startSync(null); });
+  $('dry-run').addEventListener('click', function () {
+    if (isSelectionDirty()) {
+      alert('You have unsaved selection changes. Click "Save selection" first.');
+      return;
+    }
+    api('/api/test/sync', { method: 'POST', body: {} }).then(function (data) {
+      if (data.error) { alert(data.error); return; }
+      $('run-state').textContent = 'Dry-run running…';
+      loadRunsAndStatus();
+    });
+  });
   $('sched-preset').addEventListener('change', function () {
     if (this.value) $('sched-cron').value = this.value;
   });
