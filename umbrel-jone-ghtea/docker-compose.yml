@@ -5,10 +5,9 @@ services:
       APP_PORT: 8080
 
   server:
-    # Published by the ghtea-image GitHub Actions workflow (see app/README.md).
-    # TODO: replace the placeholder digest with the multi-arch digest printed
-    # by the first workflow run before installing on Umbrel.
-    image: ghcr.io/jpolvora/ghtea:1.0.0@sha256:0000000000000000000000000000000000000000000000000000000000000000
+    # Published multi-arch (linux/amd64 + linux/arm64) by the ghtea-image
+    # workflow from tag ghtea-v1.0.0; public on GHCR. See app/README.md.
+    image: ghcr.io/jpolvora/ghtea:1.0.0@sha256:79fde14153f836244bb7bac778dfec9bafc5afb532965a99958ac9a766050fc2
     restart: on-failure
     environment:
       DATA_DIR: /data

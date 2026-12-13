@@ -4,7 +4,7 @@ slug: 00001-ghtea-github-to-gitea-synchronizer-umbre
 title: "ghtea GitHub to Gitea synchronizer Umbrel app"
 source: local
 type: feature
-status: ready-to-implement
+status: implemented
 specDate: 2026-12-13
 ---
 # Specification — ghtea GitHub to Gitea synchronizer Umbrel app

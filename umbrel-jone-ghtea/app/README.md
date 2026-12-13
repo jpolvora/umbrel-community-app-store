@@ -65,11 +65,9 @@ image `ghcr.io/jpolvora/ghtea:1.0.0`. Publish it with GitHub Actions:
    from this directory's `Dockerfile` and pushes to GHCR.
 2. On the GHCR package page, set visibility to **Public** so Umbrel devices
    can pull without credentials (first publish may default to private).
-3. Copy the multi-arch digest printed by the workflow run into
-   `../docker-compose.yml` (replace the placeholder `sha256:000…` digest),
-   keeping the `:1.0.0` tag in sync with `umbrel-app.yml`'s `version`.
-4. Bump `version` here + in `umbrel-app.yml` together for the next release.
-
-Until step 3 is done the package is staged in this repo but not yet
-installable — the placeholder digest intentionally fails to pull rather
-than silently floating.
+3. Copy the multi-arch index digest printed by the workflow run into
+   `../docker-compose.yml`, keeping the `:1.0.0` tag in sync with
+   `umbrel-app.yml`'s `version`. (Done for 1.0.0: digest
+   `sha256:79fde141…050fc2`, published from tag `ghtea-v1.0.0`.)
+4. Bump `version` here + in `umbrel-app.yml` together for the next release
+   and repeat steps 1–3.
