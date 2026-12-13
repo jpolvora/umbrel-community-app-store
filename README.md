@@ -11,14 +11,15 @@ Store URL: `https://github.com/jpolvora/umbrel-community-app-store`
 | --- | --- | --- |
 | Terminal | `umbrel-jone-terminal` | Password-protected browser terminal with full access to the Umbrel host as the `umbrel` user. |
 | Portainer Agent | `umbrel-jone-portainer-agent` | Connects the Portainer app to the Umbrel host Docker engine over Umbrel's internal Docker network. |
+| ghtea | `umbrel-jone-ghtea` | Syncs selected GitHub repositories into a Gitea instance, manually or on a cron schedule. |
 
 ## Install
 
 1. Open the App Store on your Umbrel.
 2. Choose **Add Community App Store** (under the App Store menu).
 3. Paste the store URL above and confirm.
-4. Install the app you need (**Terminal** or **Portainer Agent**) from the
-   umbrel-jone App Store.
+4. Install the app you need (**Terminal**, **Portainer Agent**, or **ghtea**)
+   from the umbrel-jone App Store.
 
 **Portainer Agent** requires the **Portainer** app. Install Portainer first, then
 install **Portainer Agent** and connect it in Portainer as a Docker Standalone
@@ -55,6 +56,24 @@ published on your LAN. Connect to it from Portainer at `portainer-agent:9001`.
 - Only install it if you need host-level Docker management and trust everyone
   who can access Portainer.
 
+## ghtea
+
+ghtea mirrors selected GitHub repositories into a Gitea instance. Open the
+app, save a GitHub token, configure the Gitea target (URL, owner, API token),
+tick the repositories to sync, then sync manually or enable the built-in
+cron schedule (for example daily at 04:00). Missing target repositories are
+created on Gitea; existing ones are updated.
+
+**Safety warning:** sync force-updates the Gitea target (`git push --mirror`):
+commits that exist only on the Gitea side are overwritten. Deselecting a
+repository never deletes its target. Git LFS objects are not transferred in
+v1. Tokens are stored only in the app's data folder and the UI sits behind
+your Umbrel login — keep login and 2FA enabled.
+
+The app image (`ghcr.io/jpolvora/ghtea`) is built multi-arch by the
+`ghtea-image` GitHub Actions workflow in this repo; see
+`umbrel-jone-ghtea/app/README.md` for the publish steps.
+
 ## Repository layout
 
 Each top-level directory is one app package and contains an `umbrel-app.yml`
@@ -64,6 +83,8 @@ manifest plus a `docker-compose.yml`.
   `umbrel-jone`, so every app ID starts with `umbrel-jone-`.
 - `umbrel-jone-terminal/` — the Terminal app package.
 - `umbrel-jone-portainer-agent/` — the Portainer Agent app package.
+- `umbrel-jone-ghtea/` — the ghtea GitHub-to-Gitea synchronizer app package
+  (application source in `umbrel-jone-ghtea/app/`).
 
 Packages in this store follow Umbrel's app packaging rules: pinned multi-arch
 images, `app_proxy` routing, and declared, product-essential host access.

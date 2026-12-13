@@ -1,0 +1,208 @@
+"""Sync engine: bare-clone from GitHub, create-or-update target on Gitea.
+
+Credentials reach git through a credential-helper shell function reading
+environment variables, so tokens never appear in argv, URLs, or logs.
+"""
+
+from __future__ import annotations
+
+import os
+import re
+import shutil
+import subprocess
+import threading
+import time
+
+from ghtea_clients import GitHubClient, GiteaClient, redact
+
+_HELPER = (
+    "!f() { "
+    'if [ -n "$GHTEA_GIT_USERNAME" ]; then echo "username=$GHTEA_GIT_USERNAME"; fi; '
+    'if [ -n "$GHTEA_GIT_PASSWORD" ]; then echo "password=$GHTEA_GIT_PASSWORD"; fi; '
+    "}; f"
+)
+
+
+class SyncConfigError(Exception):
+    """Raised when required configuration is missing."""
+
+
+class GitError(Exception):
+    pass
+
+
+def _safe_dir_name(name):
+    cleaned = re.sub(r"[^A-Za-z0-9._-]", "_", name)
+    return cleaned or "repo"
+
+
+class SyncEngine:
+    def __init__(
+        self,
+        store,
+        *,
+        git_bin="git",
+        tmp_root,
+        github_api_base="https://api.github.com",
+        op_timeout=900,
+    ):
+        self.store = store
+        self.git_bin = git_bin
+        self.tmp_root = tmp_root
+        self.github_api_base = github_api_base
+        self.op_timeout = op_timeout
+        # Test hook: replace with a callable (owner, name) -> push URL.
+        self.push_url_override = None
+        self._lock = threading.Lock()
+        self._running = False
+        self.current_repo = None
+
+    # -- state ------------------------------------------------------------
+    def is_running(self):
+        return self._running
+
+    # -- clients ------------------------------------------------------------
+    def _gitea_client(self):
+        base_url = self.store.get_config("gitea_base_url")
+        token = self.store.get_config("gitea_token")
+        owner = self.store.get_config("gitea_owner")
+        if not base_url or not owner:
+            raise SyncConfigError(
+                "Configure the Gitea target (URL and owner) before syncing."
+            )
+        if not token:
+            raise SyncConfigError("Save a Gitea API token before syncing.")
+        return GiteaClient(base_url, token=token, owner=owner), owner, token
+
+    def _github_token(self):
+        token = self.store.get_config("github_token")
+        if not token:
+            raise SyncConfigError("Save a GitHub token before syncing.")
+        return token
+
+    def _secrets(self):
+        return [
+            self.store.get_config("github_token"),
+            self.store.get_config("gitea_token"),
+        ]
+
+    # -- public entry points ------------------------------------------------
+    def try_start(self, repos, trigger):
+        """Start a background sync; return False when one is already running."""
+        if not self._lock.acquire(blocking=False):
+            return False
+        self._running = True
+        thread = threading.Thread(
+            target=self._run_background, args=(list(repos), trigger), daemon=True
+        )
+        thread.start()
+        return True
+
+    def run_all(self, repos, trigger):
+        """Blocking sync (used by tests). Returns a summary dict."""
+        if not self._lock.acquire(blocking=False):
+            raise RuntimeError("sync already running")
+        self._running = True
+        try:
+            return self._run_all_locked(list(repos), trigger)
+        finally:
+            self._running = False
+            self._lock.release()
+
+    def _run_background(self, repos, trigger):
+        try:
+            self._run_all_locked(repos, trigger)
+        except Exception as exc:  # preflight failures land here too
+            print(f"[ghtea] sync aborted: {redact(str(exc), self._secrets())}", flush=True)
+        finally:
+            self._running = False
+            self.current_repo = None
+            self._lock.release()
+
+    # -- core -----------------------------------------------------------------
+    def _run_all_locked(self, repos, trigger):
+        gitea, owner, _ = self._gitea_client()
+        github_token = self._github_token()
+        # Resolve the Gitea login once: it is the git username for pushes.
+        gitea_username = gitea.test_connection() or owner
+        secrets = self._secrets()
+        results = []
+        for repo in repos:
+            self.current_repo = repo["full_name"]
+            run_id = self.store.start_run(repo["full_name"], trigger)
+            started = time.monotonic()
+            clone_dir = os.path.join(self.tmp_root, _safe_dir_name(repo["name"]))
+            try:
+                detail = self._sync_one(
+                    repo, gitea, owner, github_token, gitea_username, clone_dir, secrets
+                )
+                detail += f" ({time.monotonic() - started:.1f}s)"
+                self.store.finish_run(run_id, "success", detail)
+                results.append({"repo": repo["full_name"], "status": "success", "detail": detail})
+            except Exception as exc:
+                detail = redact(str(exc), secrets)[:1000]
+                self.store.finish_run(run_id, "failed", detail)
+                results.append({"repo": repo["full_name"], "status": "failed", "detail": detail})
+            finally:
+                shutil.rmtree(clone_dir, ignore_errors=True)
+        self.current_repo = None
+        return {"results": results}
+
+    def _sync_one(self, repo, gitea, owner, github_token, gitea_username, clone_dir, secrets):
+        name = repo["name"]
+        exists = gitea.repo_exists(owner, name)
+        created = False
+        if not exists:
+            gitea.create_repo(
+                name,
+                private=bool(repo.get("private")),
+                description=f"Mirrored from GitHub by ghtea: {repo['full_name']}",
+            )
+            created = True
+        os.makedirs(self.tmp_root, exist_ok=True)
+        self._git(
+            ["clone", "--mirror", repo["clone_url"], clone_dir],
+            username="x-access-token",
+            password=github_token,
+            secrets=secrets,
+        )
+        if self.push_url_override:
+            push_url = self.push_url_override(owner, name)
+        else:
+            push_url = gitea.push_url(owner, name)
+        self._git(
+            ["-C", clone_dir, "push", "--mirror", push_url],
+            username=gitea_username,
+            password=gitea.token,
+            secrets=secrets,
+        )
+        action = "created and synced" if created else "updated"
+        return f"{action} {owner}/{name}"
+
+    def _git(self, args, *, username, password, secrets):
+        env = dict(os.environ)
+        env["GIT_TERMINAL_PROMPT"] = "0"
+        env["GHTEA_GIT_USERNAME"] = username
+        env["GHTEA_GIT_PASSWORD"] = password
+        cmd = [
+            self.git_bin,
+            "-c", f"credential.helper={_HELPER}",
+            "-c", "protocol.file.allow=always",
+            *args,
+        ]
+        verb = "push" if "push" in args else args[0]
+        try:
+            proc = subprocess.run(
+                cmd,
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=self.op_timeout,
+            )
+        except subprocess.TimeoutExpired:
+            raise GitError(f"git {verb} timed out after {self.op_timeout}s") from None
+        except OSError as exc:
+            raise GitError(f"could not run git ({exc})") from None
+        if proc.returncode != 0:
+            tail = redact((proc.stderr or proc.stdout or "").strip(), secrets)
+            raise GitError(f"git {verb} failed: {tail[-800:]}")

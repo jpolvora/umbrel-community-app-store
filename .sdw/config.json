@@ -1,0 +1,120 @@
+{
+  "$schema": "./config.schema.json",
+  "scoring": {
+    "judgeMode": "subagent",
+    "judgeTimeoutMs": 600000,
+    "judgeCommand": null,
+    "judgeModel": null,
+    "judgeProvider": null,
+    "judgeEffort": null,
+    "judgeApiEndpoint": null,
+    "judgeCriticity": "strict"
+  },
+  "codeReview": {
+    "mode": "subagent",
+    "maxIterations": 5,
+    "command": null,
+    "model": null,
+    "effort": null
+  },
+  "automation": {
+    "autoShip": false,
+    "autoMerge": false
+  },
+  "constitution": {
+    "enabled": false,
+    "file": "{specsDir}/constitution.md",
+    "areasDir": "{fileDir}/constitution",
+    "splitLines": 300
+  },
+  "skillsRoot": "{projectRoot}/.agents/skills",
+  "branching": {
+    "strategy": "trunk",
+    "featurePrefix": "feature/",
+    "workBranch": null,
+    "integrationBranch": null,
+    "updateWorkBranch": false,
+    "syncWorkBranchAfterMerge": false,
+    "pushSyncedWorkBranch": false
+  },
+  "implementation": {
+    "mode": "subagent",
+    "command": null,
+    "timeoutMs": 1800000,
+    "segregateTests": true,
+    "testPatterns": [
+      "tests/**",
+      "**/*.test.*",
+      "**/*.spec.*"
+    ],
+    "envAllowlist": [
+      "PATH",
+      "HOME",
+      "USERPROFILE",
+      "TEMP",
+      "TMP",
+      "LANG",
+      "LC_ALL"
+    ]
+  },
+  "verification": {
+    "buildCommand": null,
+    "testCommand": "python3 -m unittest discover -s umbrel-jone-ghtea/app/tests",
+    "timeoutMs": 600000
+  },
+  "retro": {
+    "enabled": false,
+    "followUp": "queue",
+    "candidateMode": "none",
+    "candidateModel": null,
+    "candidateEffort": null,
+    "transcripts": []
+  },
+  "memory": {
+    "backends": {
+      "wsMemo": true,
+      "traps": true,
+      "files": true
+    }
+  },
+  "harness": {
+    "subagent": {
+      "defaultModel": "flash",
+      "defaultEffort": "low"
+    },
+    "adapter": "auto"
+  },
+  "specsDir": "{projectRoot}/.sdw/specs",
+  "enableTestingFeatures": false,
+  "scoreMin": 8,
+  "scmCodeReviewEnabled": false,
+  "pushDelivery": false,
+  "changelogEnabled": true,
+  "changelogFile": "{projectRoot}/CHANGELOG.md",
+  "stateDir": "{projectRoot}/.sdw/state",
+  "sandboxDir": "{projectRoot}/.sdw/sandbox",
+  "autoResolveGaps": true,
+  "securityChecksEnabled": true,
+  "useWorktrees": false,
+  "useFeatureBranches": false,
+  "scmProvider": "none",
+  "requiredBuild": false,
+  "runAllTests": false,
+  "prePrCommand": "",
+  "prePrInstructions": "",
+  "prePrDiscovery": "block",
+  "reviewFixCommand": "",
+  "maxPreemptions": 3,
+  "availableModels": [],
+  "llmConfig": {
+    "orch": "current",
+    "implement": "current",
+    "test": "current",
+    "judge": "current",
+    "reviewer": "current",
+    "fixer": "current",
+    "ship": "current",
+    "retro": "current",
+    "refine": "current"
+  }
+}

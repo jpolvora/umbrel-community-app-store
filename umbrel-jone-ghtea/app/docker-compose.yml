@@ -1,0 +1,12 @@
+# Standalone (non-Umbrel) run for development:
+#   cd umbrel-jone-ghtea/app && docker compose up --build
+services:
+  ghtea:
+    build: .
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    volumes:
+      - ./data:/data
+    environment:
+      DATA_DIR: /data

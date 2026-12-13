@@ -1,0 +1,56 @@
+manifestVersion: 1
+id: umbrel-jone-ghtea
+storage:
+  dataRoot: data
+category: developer
+name: ghtea
+icon: https://raw.githubusercontent.com/jpolvora/umbrel-community-app-store/master/umbrel-jone-ghtea/icon.svg
+version: "1.0.0"
+tagline: Mirror GitHub repositories into Gitea, on a schedule
+description: >-
+  ghtea keeps selected GitHub repositories mirrored into a self-hosted Gitea
+  instance. Add your GitHub token, point ghtea at your Gitea instance, tick
+  the repositories to keep in sync, and either sync manually or let the
+  built-in scheduler run (for example daily at 04:00).
+
+
+  Every sync checks whether the target repository already exists on Gitea:
+  missing targets are created, existing ones are updated with a forced
+  `git push --mirror` of all branches and tags.
+
+
+  **Safety warning:** the forced update overwrites commits that exist only on
+  the Gitea target. Deselecting a repository stops future syncs but never
+  deletes the target. Git LFS objects are not transferred in v1.
+
+
+  Tokens you enter are stored only in this app's private data folder, are
+  never shown again in the UI, and the UI itself sits behind your Umbrel
+  login. Keep Umbrel login and 2FA enabled.
+releaseNotes: ""
+developer: jpolvora
+website: https://github.com/jpolvora/umbrel-community-app-store
+dependencies: []
+repo: https://github.com/jpolvora/umbrel-community-app-store
+support: https://github.com/jpolvora/umbrel-community-app-store/issues
+port: 3562
+gallery: []
+path: ""
+widgets:
+  - id: status
+    type: three-stats
+    refresh: 30s
+    endpoint: server:8080/api/widget
+    link: ""
+    example:
+      items:
+        - subtext: Repos selected
+          text: "3"
+        - subtext: Last sync
+          text: "success 04:02"
+        - subtext: Next run
+          text: "Mon 04:00"
+defaultUsername: ""
+defaultPassword: ""
+submitter: jpolvora
+submission: https://github.com/jpolvora/umbrel-community-app-store

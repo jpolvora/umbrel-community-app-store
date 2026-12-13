@@ -1,0 +1,423 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ghtea — GitHub to Gitea synchronizer</title>
+<style>
+  :root {
+    color-scheme: dark;
+    --bg: #0b1220; --card: #121c30; --line: #22314f;
+    --text: #e8eefc; --muted: #9fb0cf; --accent: #6ea8fe;
+    --ok: #3ddc97; --bad: #ff6b6b; --warn: #ffcc66;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; min-height: 100vh;
+    background: radial-gradient(1200px 600px at 20% -10%, #18315c 0%, var(--bg) 55%);
+    color: var(--text);
+    font: 16px/1.55 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  }
+  main { width: min(880px, calc(100% - 32px)); margin: 0 auto; padding: 40px 0 48px; }
+  .eyebrow { display:inline-block; padding:5px 10px; border:1px solid var(--line); border-radius:999px; color:var(--muted); font-size:12px; font-weight:700; letter-spacing:.08em; text-transform:uppercase; }
+  h1 { font-size: clamp(28px, 5vw, 42px); line-height:1.1; margin:14px 0 8px; }
+  .sub { margin:0 0 24px; max-width:68ch; color:var(--muted); }
+  .card { margin:16px 0; padding:22px; background: color-mix(in srgb, var(--card) 92%, transparent); border:1px solid var(--line); border-radius:16px; }
+  .card h2 { margin:0 0 6px; font-size:18px; }
+  .card .hint { margin:0 0 14px; color:var(--muted); font-size:14px; }
+  label { display:block; font-size:13px; font-weight:700; color:var(--muted); margin:10px 0 4px; }
+  input[type=text], input[type=password], input[type=url], select {
+    width:100%; padding:9px 12px; border:1px solid var(--line); border-radius:8px;
+    background:#0a1528; color:var(--text); font:inherit; font-size:14px;
+  }
+  .row { display:flex; flex-wrap:wrap; gap:8px; align-items:center; margin-top:12px; }
+  .grow { flex:1 1 220px; }
+  button {
+    padding:8px 14px; border:1px solid var(--line); border-radius:8px;
+    background:#1a2a47; color:var(--text); font:inherit; font-size:14px; cursor:pointer;
+  }
+  button:hover { background:#22375c; }
+  button.primary { background:#1d4e89; border-color:#2b6cb0; font-weight:700; }
+  button:disabled { opacity:.45; cursor:default; }
+  button.small { padding:4px 10px; font-size:12px; }
+  .status-line { font-size:14px; min-height:1.4em; margin-top:8px; }
+  .ok { color:var(--ok); } .bad { color:var(--bad); } .muted { color:var(--muted); }
+  .warning { border-color: color-mix(in srgb, var(--warn) 42%, var(--line)); }
+  .repo-list { display:flex; flex-direction:column; gap:2px; max-height:420px; overflow:auto; margin-top:10px; }
+  .repo { display:flex; align-items:center; gap:10px; padding:7px 10px; border-radius:8px; }
+  .repo:hover { background:#16263f; }
+  .repo .name { flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .repo .name a { color:var(--text); text-decoration:none; }
+  .repo .name a:hover { color:var(--accent); text-decoration:underline; }
+  .badge { font-size:11px; font-weight:700; padding:2px 8px; border:1px solid var(--line); border-radius:999px; color:var(--muted); }
+  .badge.private { color:var(--warn); border-color: color-mix(in srgb, var(--warn) 50%, var(--line)); }
+  .meta { font-size:12px; color:var(--muted); }
+  table { width:100%; border-collapse:collapse; font-size:13px; }
+  th, td { text-align:left; padding:7px 8px; border-bottom:1px solid var(--line); vertical-align:top; }
+  th { color:var(--muted); font-size:12px; text-transform:uppercase; letter-spacing:.05em; }
+  .chip { font-weight:700; font-size:12px; }
+  .chip.success { color:var(--ok); } .chip.failed { color:var(--bad); } .chip.running { color:var(--warn); }
+  .detail { color:var(--muted); word-break:break-word; }
+  .checkbox-row { display:flex; align-items:center; gap:8px; font-size:14px; font-weight:400; color:var(--text); margin:0; }
+  footer { margin-top:24px; color:var(--muted); font-size:12px; text-align:center; }
+  code { padding:2px 6px; border:1px solid var(--line); border-radius:6px; background:#0a1528; color:#cfe1ff; font:13px/1.4 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+  @media (max-width: 560px) { main { padding-top:28px; } .card { padding:18px; } }
+</style>
+</head>
+<body>
+<main>
+  <span class="eyebrow">ghtea 1.0.0</span>
+  <h1>GitHub to Gitea synchronizer</h1>
+  <p class="sub">
+    Pick the GitHub repositories below and ghtea keeps them mirrored into your
+    Gitea instance. Missing target repositories are created; existing ones are
+    updated with a forced <code>git push --mirror</code>.
+  </p>
+
+  <section class="card">
+    <div class="row" style="margin-top:0">
+      <strong id="run-state">Idle</strong>
+      <span class="meta" id="server-time"></span>
+      <span style="flex:1"></span>
+      <button id="sync-all" class="primary" type="button">Sync selected now</button>
+    </div>
+  </section>
+
+  <section class="card">
+    <h2>1. GitHub source</h2>
+    <p class="hint">
+      A personal access token for the account whose repositories you want to sync.
+      Fine-grained tokens need access to the repositories and read access to
+      <strong>Contents</strong>; classic tokens need the <code>repo</code> scope.
+      The token is stored only in this app's data folder and never shown again.
+    </p>
+    <label for="gh-token">GitHub token</label>
+    <input type="password" id="gh-token" autocomplete="off" placeholder="ghp_… or github_pat_…">
+    <div class="row">
+      <button id="gh-save" type="button">Save token</button>
+      <button id="gh-test" type="button">Test connection</button>
+      <span class="status-line" id="gh-status"></span>
+    </div>
+  </section>
+
+  <section class="card">
+    <h2>2. Gitea target</h2>
+    <p class="hint">
+      The Gitea instance that receives the synced repositories, with an API token
+      (<em>Settings → Applications → Generate New Token</em> in Gitea) for the user
+      or organization that will own them.
+    </p>
+    <label for="gt-url">Gitea base URL</label>
+    <input type="url" id="gt-url" placeholder="http://gitea.example.com:3000" autocomplete="off">
+    <div class="row">
+      <div class="grow">
+        <label for="gt-owner">Owner (user or organization)</label>
+        <input type="text" id="gt-owner" placeholder="jone" autocomplete="off">
+      </div>
+      <div class="grow">
+        <label for="gt-token">Gitea API token</label>
+        <input type="password" id="gt-token" autocomplete="off" placeholder="Leave blank to keep the saved token">
+      </div>
+    </div>
+    <div class="row">
+      <button id="gt-save" type="button">Save target</button>
+      <button id="gt-test" type="button">Test connection</button>
+      <span class="status-line" id="gt-status"></span>
+    </div>
+  </section>
+
+  <section class="card">
+    <h2>3. Repositories</h2>
+    <p class="hint" id="repo-summary">Save a GitHub token, then refresh the list.</p>
+    <div class="row" style="margin-top:0">
+      <div class="grow">
+        <input type="text" id="repo-filter" placeholder="Filter repositories…" autocomplete="off">
+      </div>
+      <button id="repo-refresh" type="button">Refresh list</button>
+      <button id="repo-all" type="button">Select all</button>
+      <button id="repo-none" type="button">Select none</button>
+    </div>
+    <div class="repo-list" id="repo-list"></div>
+  </section>
+
+  <section class="card">
+    <h2>4. Schedule</h2>
+    <p class="hint">
+      Automatic sync of all selected repositories on a cron schedule
+      (server time is shown top-right; containers default to UTC unless a
+      <code>TZ</code> is configured). Example: <code>0 4 * * *</code> runs daily at 04:00.
+    </p>
+    <label class="checkbox-row" for="sched-enabled">
+      <input type="checkbox" id="sched-enabled"> Enable automatic sync
+    </label>
+    <div class="row">
+      <div class="grow">
+        <label for="sched-preset">Preset</label>
+        <select id="sched-preset">
+          <option value="">Custom…</option>
+          <option value="0 4 * * *">Every day at 04:00</option>
+          <option value="0 4 * * 1">Every Monday at 04:00</option>
+          <option value="0 */6 * * *">Every 6 hours</option>
+          <option value="0 * * * *">Every hour</option>
+        </select>
+      </div>
+      <div class="grow">
+        <label for="sched-cron">Cron expression</label>
+        <input type="text" id="sched-cron" placeholder="0 4 * * *" autocomplete="off">
+      </div>
+    </div>
+    <div class="row">
+      <button id="sched-save" type="button">Save schedule</button>
+      <span class="status-line muted" id="sched-status"></span>
+    </div>
+  </section>
+
+  <section class="card warning">
+    <h2>Sync safety</h2>
+    <p class="hint" style="margin-bottom:0">
+      Sync force-updates the Gitea target (<code>git push --mirror</code>): commits
+      that exist only on the Gitea side are overwritten. Deselecting a repository
+      stops future syncs but never deletes the target repository.
+    </p>
+  </section>
+
+  <section class="card">
+    <h2>Sync history</h2>
+    <div id="runs"><p class="hint">No runs yet.</p></div>
+  </section>
+
+  <footer>ghtea 1.0.0 · umbrel-jone community app · tokens stay in this app's data folder</footer>
+</main>
+<script>
+(function () {
+  var $ = function (id) { return document.getElementById(id); };
+  var repos = [];
+  var searching = false;
+
+  function esc(s) {
+    return String(s == null ? '' : s)
+      .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+  }
+
+  function api(path, opts) {
+    opts = opts || {};
+    var headers = {};
+    if (opts.method && opts.method !== 'GET') headers['X-Ghtea'] = '1';
+    var init = { method: opts.method || 'GET', headers: headers, cache: 'no-store' };
+    if (opts.body !== undefined) {
+      headers['Content-Type'] = 'application/json';
+      init.body = JSON.stringify(opts.body);
+    }
+    return fetch(path, init).then(function (resp) {
+      return resp.json().catch(function () { return {}; }).then(function (data) {
+        if (!resp.ok && !data.error) data.error = 'HTTP ' + resp.status;
+        data._status = resp.status;
+        return data;
+      });
+    }).catch(function () {
+      return { error: 'Network error — is ghtea running?', _status: 0 };
+    });
+  }
+
+  function setStatus(id, msg, kind) {
+    var el = $(id);
+    el.textContent = msg || '';
+    el.className = 'status-line' + (kind ? ' ' + kind : '');
+  }
+
+  function loadConfig() {
+    return api('/api/config').then(function (cfg) {
+      if (cfg.github && cfg.github.has_token) {
+        $('gh-token').placeholder = 'Saved token on file — enter a new one to replace it';
+      }
+      if (cfg.gitea) {
+        $('gt-url').value = cfg.gitea.base_url || '';
+        $('gt-owner').value = cfg.gitea.owner || '';
+        if (cfg.gitea.has_token) $('gt-token').placeholder = 'Saved token on file — enter a new one to replace it';
+      }
+    });
+  }
+
+  function loadSchedule() {
+    return api('/api/schedule').then(function (s) {
+      $('sched-enabled').checked = !!s.enabled;
+      $('sched-cron').value = s.cron || '';
+      var bits = [];
+      if (s.enabled && s.next_run) bits.push('Next run: ' + s.next_run.replace('T', ' '));
+      if (s.server_time) $('server-time').textContent = 'Server time ' + s.server_time.replace('T', ' ');
+      setStatus('sched-status', bits.join(' · '), 'muted');
+    });
+  }
+
+  function visibleRepos() {
+    var q = $('repo-filter').value.trim().toLowerCase();
+    if (!q) return repos;
+    return repos.filter(function (r) { return r.full_name.toLowerCase().indexOf(q) !== -1; });
+  }
+
+  function renderRepos() {
+    var list = $('repo-list');
+    var vis = visibleRepos();
+    var selCount = repos.filter(function (r) { return r.selected; }).length;
+    $('repo-summary').textContent =
+      repos.length ? (selCount + ' of ' + repos.length + ' selected') : 'Save a GitHub token, then refresh the list.';
+    $('sync-all').disabled = selCount === 0;
+    if (!vis.length) {
+      list.innerHTML = '<p class="hint" style="margin:8px 10px">No repositories match.</p>';
+      return;
+    }
+    list.innerHTML = vis.map(function (r) {
+      var pushed = r.pushed_at ? ' · pushed ' + esc(r.pushed_at.slice(0, 10)) : '';
+      var badge = r.private ? '<span class="badge private">private</span>' : '<span class="badge">public</span>';
+      var syncBtn = r.selected ? '<button type="button" class="small repo-sync" data-repo="' + esc(r.full_name) + '">Sync</button>' : '';
+      return '<div class="repo">' +
+        '<input type="checkbox" class="repo-check" data-repo="' + esc(r.full_name) + '"' + (r.selected ? ' checked' : '') + '>' +
+        '<span class="name"><a href="' + esc(r.html_url) + '" target="_blank" rel="noopener">' + esc(r.full_name) + '</a>' +
+        '<span class="meta">' + pushed + '</span></span>' + badge + syncBtn + '</div>';
+    }).join('');
+    list.querySelectorAll('.repo-check').forEach(function (cb) {
+      cb.addEventListener('change', function () { toggleRepo(cb.dataset.repo, cb.checked); });
+    });
+    list.querySelectorAll('.repo-sync').forEach(function (btn) {
+      btn.addEventListener('click', function () { startSync(btn.dataset.repo); });
+    });
+  }
+
+  function saveSelection() {
+    var selected = repos.filter(function (r) { return r.selected; }).map(function (r) { return r.full_name; });
+    return api('/api/repos/selection', { method: 'PUT', body: { selected: selected } });
+  }
+
+  function toggleRepo(fullName, on) {
+    var repo = repos.find(function (r) { return r.full_name === fullName; });
+    if (repo) repo.selected = on;
+    saveSelection().then(renderRepos);
+  }
+
+  function loadRepos(refresh) {
+    return api('/api/repos' + (refresh ? '?refresh=1' : '')).then(function (data) {
+      if (data.error) {
+        $('repo-summary').textContent = data.error;
+        return data;
+      }
+      repos = data.repos || [];
+      renderRepos();
+      return data;
+    });
+  }
+
+  function loadRunsAndStatus() {
+    return Promise.all([api('/api/status'), api('/api/runs?limit=30')]).then(function (results) {
+      var st = results[0], runs = (results[1].runs || []);
+      if (st.running) {
+        $('run-state').textContent = st.current_repo ? ('Syncing ' + st.current_repo + '…') : 'Syncing…';
+        $('run-state').className = 'muted';
+      } else {
+        $('run-state').textContent = 'Idle';
+        $('run-state').className = '';
+      }
+      $('sync-all').disabled = st.running || !repos.some(function (r) { return r.selected; });
+      if (!runs.length) {
+        $('runs').innerHTML = '<p class="hint">No runs yet.</p>';
+        return;
+      }
+      var rows = runs.map(function (r) {
+        return '<tr><td>' + esc(r.repo_full_name) + '</td><td>' + esc(r.trigger) + '</td>' +
+          '<td><span class="chip ' + esc(r.status) + '">' + esc(r.status) + '</span></td>' +
+          '<td class="meta">' + esc((r.finished_at || r.started_at || '').replace('T', ' ')) + '</td>' +
+          '<td class="detail">' + esc(r.detail || '') + '</td></tr>';
+      }).join('');
+      $('runs').innerHTML = '<table><thead><tr><th>Repository</th><th>Trigger</th><th>Status</th><th>When</th><th>Detail</th></tr></thead><tbody>' + rows + '</tbody></table>';
+    });
+  }
+
+  function startSync(repo) {
+    var body = repo ? { repo: repo } : {};
+    return api('/api/sync', { method: 'POST', body: body }).then(function (data) {
+      if (data.error) { alert(data.error); }
+      loadRunsAndStatus();
+    });
+  }
+
+  $('gh-save').addEventListener('click', function () {
+    var token = $('gh-token').value;
+    setStatus('gh-status', 'Saving…');
+    api('/api/config/github', { method: 'PUT', body: { token: token } }).then(function (data) {
+      if (data.error) return setStatus('gh-status', data.error, 'bad');
+      $('gh-token').value = '';
+      setStatus('gh-status', 'Token saved.', 'ok');
+      loadRepos(true);
+    });
+  });
+
+  $('gh-test').addEventListener('click', function () {
+    setStatus('gh-status', 'Testing…');
+    api('/api/test/github', { method: 'POST', body: { token: $('gh-token').value } }).then(function (data) {
+      if (data.ok) setStatus('gh-status', 'Connected as ' + data.login, 'ok');
+      else setStatus('gh-status', data.error || 'Connection failed', 'bad');
+    });
+  });
+
+  $('gt-save').addEventListener('click', function () {
+    setStatus('gt-status', 'Saving…');
+    api('/api/config/gitea', {
+      method: 'PUT',
+      body: { base_url: $('gt-url').value, owner: $('gt-owner').value, token: $('gt-token').value }
+    }).then(function (data) {
+      if (data.error) return setStatus('gt-status', data.error, 'bad');
+      $('gt-token').value = '';
+      setStatus('gt-status', 'Target saved.', 'ok');
+      loadConfig();
+    });
+  });
+
+  $('gt-test').addEventListener('click', function () {
+    setStatus('gt-status', 'Testing…');
+    api('/api/test/gitea', {
+      method: 'POST',
+      body: { base_url: $('gt-url').value, owner: $('gt-owner').value, token: $('gt-token').value }
+    }).then(function (data) {
+      if (data.ok) setStatus('gt-status', 'Connected as ' + data.login, 'ok');
+      else setStatus('gt-status', data.error || 'Connection failed', 'bad');
+    });
+  });
+
+  $('repo-refresh').addEventListener('click', function () {
+    $('repo-summary').textContent = 'Loading repositories from GitHub…';
+    loadRepos(true);
+  });
+  $('repo-filter').addEventListener('input', renderRepos);
+  $('repo-all').addEventListener('click', function () {
+    visibleRepos().forEach(function (r) { r.selected = true; });
+    saveSelection().then(renderRepos);
+  });
+  $('repo-none').addEventListener('click', function () {
+    repos.forEach(function (r) { r.selected = false; });
+    saveSelection().then(renderRepos);
+  });
+  $('sync-all').addEventListener('click', function () { startSync(null); });
+  $('sched-preset').addEventListener('change', function () {
+    if (this.value) $('sched-cron').value = this.value;
+  });
+  $('sched-save').addEventListener('click', function () {
+    setStatus('sched-status', 'Saving…');
+    api('/api/schedule', {
+      method: 'PUT',
+      body: { enabled: $('sched-enabled').checked, cron: $('sched-cron').value.trim() }
+    }).then(function (data) {
+      if (data.error) return setStatus('sched-status', data.error, 'bad');
+      setStatus('sched-status', 'Schedule saved.', 'ok');
+      loadSchedule();
+    });
+  });
+
+  loadConfig();
+  loadRepos(false);
+  loadSchedule();
+  loadRunsAndStatus();
+  setInterval(function () { loadRunsAndStatus(); loadSchedule(); }, 5000);
+})();
+</script>
+</body>
+</html>

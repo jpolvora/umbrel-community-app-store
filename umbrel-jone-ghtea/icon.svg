@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#18315c"/>
+      <stop offset="1" stop-color="#0b1220"/>
+    </linearGradient>
+  </defs>
+  <rect width="128" height="128" rx="28" fill="url(#bg)"/>
+  <!-- circular sync arrows -->
+  <path d="M64 28 A36 36 0 0 1 97 51" fill="none" stroke="#e8eefc" stroke-width="7" stroke-linecap="round"/>
+  <polygon points="97,38 105,58 86,56" fill="#e8eefc"/>
+  <path d="M64 100 A36 36 0 0 1 31 77" fill="none" stroke="#e8eefc" stroke-width="7" stroke-linecap="round"/>
+  <polygon points="31,90 23,70 42,72" fill="#e8eefc"/>
+  <!-- branch nodes in the centre -->
+  <circle cx="64" cy="52" r="7" fill="#6ea8fe"/>
+  <circle cx="48" cy="80" r="7" fill="#6ea8fe"/>
+  <circle cx="80" cy="80" r="7" fill="#6ea8fe"/>
+  <path d="M64 59 L50 73 M64 59 L78 73 M55 80 L73 80" stroke="#6ea8fe" stroke-width="5" stroke-linecap="round"/>
+</svg>
