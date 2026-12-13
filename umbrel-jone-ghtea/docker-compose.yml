@@ -6,8 +6,8 @@ services:
 
   server:
     # Published multi-arch (linux/amd64 + linux/arm64) by the ghtea-image
-    # workflow from tag ghtea-v1.0.0; public on GHCR. See app/README.md.
-    image: ghcr.io/jpolvora/ghtea:1.0.0@sha256:79fde14153f836244bb7bac778dfec9bafc5afb532965a99958ac9a766050fc2
+    # workflow from tag ghtea-v1.1.0; public on GHCR. See app/README.md.
+    image: ghcr.io/jpolvora/ghtea:1.1.0@sha256:32192325fc79f0ad51d9c9fea70490e63033fb7f21295c9bc72d7c2c0d131665
     restart: on-failure
     environment:
       DATA_DIR: /data
