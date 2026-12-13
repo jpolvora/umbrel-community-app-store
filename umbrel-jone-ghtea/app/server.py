@@ -16,7 +16,7 @@ from ghtea_cron import CronExpression
 from ghtea_store import Store, utcnow_iso
 from ghtea_sync import SyncEngine
 
-VERSION = "1.0.0"
+VERSION = "1.1.0"
 DEFAULT_CRON = "0 4 * * *"
 OWNER_RE = re.compile(r"^[A-Za-z0-9_.-]+$")
 UI_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "ui.html")

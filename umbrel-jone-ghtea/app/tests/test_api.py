@@ -132,7 +132,7 @@ class TestApi(unittest.TestCase):
             self.assertIn(b"GitHub to Gitea synchronizer", resp.read())
         status, data = self.req("GET", "/healthz")
         self.assertEqual(status, 200)
-        self.assertEqual(data["version"], "1.0.0")
+        self.assertEqual(data["version"], "1.1.0")
 
     def test_tokens_never_returned(self):
         self.configure_all()

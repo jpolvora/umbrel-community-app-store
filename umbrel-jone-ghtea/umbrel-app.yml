@@ -5,7 +5,7 @@ storage:
 category: developer
 name: ghtea
 icon: https://raw.githubusercontent.com/jpolvora/umbrel-community-app-store/master/umbrel-jone-ghtea/icon.svg
-version: "1.0.0"
+version: "1.1.0"
 tagline: Mirror GitHub repositories into Gitea, on a schedule
 description: >-
   ghtea keeps selected GitHub repositories mirrored into a self-hosted Gitea
@@ -27,7 +27,23 @@ description: >-
   Tokens you enter are stored only in this app's private data folder, are
   never shown again in the UI, and the UI itself sits behind your Umbrel
   login. Keep Umbrel login and 2FA enabled.
-releaseNotes: ""
+releaseNotes: >-
+  This update improves the repository picker and adds a safe way to test
+  your GitHub-to-Gitea setup.
+
+
+  - Search repositories by name, description or language, and sort by last
+  updated (newest first by default) or by name.
+
+  - Repository selection is now explicit: ticking repos marks unsaved
+  changes, then use Save selection (or Reload selection to discard).
+
+  - New Test sync (dry-run) button: clones a repository to a temporary
+  probe repo on Gitea, verifies it, then deletes the probe. Your real
+  repositories are not touched.
+
+  - Fixed creating missing repositories on Gitea (the previous endpoint
+  returned 404, so the first sync of a new repo failed).
 developer: jpolvora
 website: https://github.com/jpolvora/umbrel-community-app-store
 dependencies: []
