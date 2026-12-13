@@ -66,17 +66,17 @@ repositories — no real tokens or network needed.
 ## Publishing the Umbrel image
 
 The Umbrel package (`../docker-compose.yml`) runs the pinned multi-arch
-image `ghcr.io/jpolvora/ghtea:1.1.0`. Publish it with GitHub Actions:
+image `ghcr.io/jpolvora/ghtea:1.2.0`. Publish it with GitHub Actions:
 
-1. Push a tag `ghtea-v1.1.0` (or run the **Publish ghtea image** workflow
+1. Push a tag `ghtea-v1.2.0` (or run the **Publish ghtea image** workflow
    manually with a version input). CI builds `linux/amd64` + `linux/arm64`
    from this directory's `Dockerfile` and pushes to GHCR.
 2. On the GHCR package page, set visibility to **Public** so Umbrel devices
    can pull without credentials (first publish may default to private).
 3. Copy the multi-arch index digest printed by the workflow run into
-   `../docker-compose.yml`, keeping the `:1.1.0` tag in sync with
-   `umbrel-app.yml`'s `version`. (Done for 1.1.0: digest
-   `sha256:32192325…131665`, published from tag `ghtea-v1.1.0`. Previous
-   1.0.0 digest was `sha256:79fde141…050fc2`.)
+   `../docker-compose.yml`, keeping the `:1.2.0` tag in sync with
+   `umbrel-app.yml`'s `version`. (Done for 1.2.0: digest
+   `sha256:5ead918d…49ec71c`, published from tag `ghtea-v1.2.0`. Previous
+   1.1.0 digest was `sha256:32192325…131665`.)
 4. Bump `version` here + in `umbrel-app.yml` together for the next release
    and repeat steps 1–3.

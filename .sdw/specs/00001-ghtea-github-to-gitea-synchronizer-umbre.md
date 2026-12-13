@@ -38,7 +38,7 @@ The runtime is a single Python 3 standard-library container (`http.server`, `sql
 - AC11: When the scheduler is enabled, the system shall start a sync of all selected repositories at each time matching the saved cron expression in container local time.
 - AC12: The system shall serve a single-page UI at the app root with GitHub source, Gitea target, repository selection, schedule, and sync history sections.
 - AC13: The system shall expose `GET /healthz` and a widget status endpoint reporting the selected-repository count, the last sync result, and the next scheduled run.
-- AC14: The system shall ship as Umbrel package `umbrel-jone-ghtea` on port 3562 running the pinned multi-arch `ghcr.io/jpolvora/ghtea:1.0.0` image with data persisted under `${APP_DATA_DIR}/data/ghtea`.
+- AC14: The system shall ship as Umbrel package `umbrel-jone-ghtea` on port 3562 running the pinned multi-arch `ghcr.io/jpolvora/ghtea:1.2.0` image with data persisted under `${APP_DATA_DIR}/data/ghtea`.
 - AC15: If a selected repository's source ref fingerprint equals the fingerprint recorded from its last successful sync and the target still advertises the same refs, then the system shall skip the clone and push for that repository and record the run as an up-to-date skip.
 
 ## Notes
