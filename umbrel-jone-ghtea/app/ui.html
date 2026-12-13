@@ -41,12 +41,13 @@
   button:disabled { opacity:.45; cursor:default; }
   button.small { padding:4px 10px; font-size:12px; }
   .status-line { font-size:14px; min-height:1.4em; margin-top:8px; }
-  .ok { color:var(--ok); } .bad { color:var(--bad); } .muted { color:var(--muted); }
+  .ok { color:var(--ok); } .bad { color:var(--bad); } .muted { color:var(--muted); } .warn { color:var(--warn); }
   .warning { border-color: color-mix(in srgb, var(--warn) 42%, var(--line)); }
   .repo-list { display:flex; flex-direction:column; gap:2px; max-height:420px; overflow:auto; margin-top:10px; }
   .repo { display:flex; align-items:center; gap:10px; padding:7px 10px; border-radius:8px; }
   .repo:hover { background:#16263f; }
   .repo .name { flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .repo-desc { display:block; color:var(--muted); font-size:13px; white-space:normal; overflow:hidden; text-overflow:ellipsis; }
   .repo .name a { color:var(--text); text-decoration:none; }
   .repo .name a:hover { color:var(--accent); text-decoration:underline; }
   .badge { font-size:11px; font-weight:700; padding:2px 8px; border:1px solid var(--line); border-radius:999px; color:var(--muted); }
@@ -131,11 +132,27 @@
     <p class="hint" id="repo-summary">Save a GitHub token, then refresh the list.</p>
     <div class="row" style="margin-top:0">
       <div class="grow">
-        <input type="text" id="repo-filter" placeholder="Filter repositories…" autocomplete="off">
+        <input type="text" id="repo-filter" placeholder="Search by name, description or language…" autocomplete="off">
       </div>
-      <button id="repo-refresh" type="button">Refresh list</button>
-      <button id="repo-all" type="button">Select all</button>
-      <button id="repo-none" type="button">Select none</button>
+      <span class="meta">Sort</span>
+      <select id="repo-sort" aria-label="Sort repositories">
+        <option value="pushed_at:desc" selected>Last updated · newest first</option>
+        <option value="pushed_at:asc">Last updated · oldest first</option>
+        <option value="name:asc">Name · A–Z</option>
+        <option value="name:desc">Name · Z–A</option>
+      </select>
+    </div>
+    <div class="row">
+      <label class="checkbox-row" for="repo-selected-only">
+        <input type="checkbox" id="repo-selected-only"> Selected only
+      </label>
+      <span class="status-line" id="repo-save-state"></span>
+      <span style="flex:1"></span>
+      <button id="repo-refresh" type="button">Refresh from GitHub</button>
+      <button id="repo-all" type="button">Select visible</button>
+      <button id="repo-none" type="button">Clear visible</button>
+      <button id="repo-reload" type="button">Reload selection</button>
+      <button id="repo-save" type="button" class="primary" disabled>Save selection</button>
     </div>
     <div class="repo-list" id="repo-list"></div>
   </section>
@@ -193,6 +210,8 @@
   var $ = function (id) { return document.getElementById(id); };
   var repos = [];
   var searching = false;
+  var savedSelection = new Set();
+  var lastSavedLabel = '';
 
   function esc(s) {
     return String(s == null ? '' : s)
@@ -250,31 +269,102 @@
     });
   }
 
+  function sortParams() {
+    var parts = $('repo-sort').value.split(':');
+    return { sort: parts[0] || 'pushed_at', order: parts[1] || 'desc' };
+  }
+
+  function currentSelection() {
+    var s = new Set();
+    repos.forEach(function (r) { if (r.selected) s.add(r.full_name); });
+    return s;
+  }
+
+  function selectionChangeCount() {
+    var cur = currentSelection();
+    var n = 0;
+    cur.forEach(function (name) { if (!savedSelection.has(name)) n += 1; });
+    savedSelection.forEach(function (name) { if (!cur.has(name)) n += 1; });
+    return n;
+  }
+
+  function isSelectionDirty() {
+    return selectionChangeCount() > 0;
+  }
+
+  function sortedRepos(list) {
+    var sp = sortParams();
+    var arr = list.slice();
+    function byName(a, b) { return a.full_name.localeCompare(b.full_name); }
+    if (sp.sort === 'name') {
+      arr.sort(byName);
+      if (sp.order === 'desc') arr.reverse();
+      return arr;
+    }
+    var present = arr.filter(function (r) { return r.pushed_at; });
+    var missing = arr.filter(function (r) { return !r.pushed_at; });
+    present.sort(byName);
+    present.sort(function (a, b) {
+      if (a.pushed_at === b.pushed_at) return 0;
+      var cmp = a.pushed_at < b.pushed_at ? -1 : 1;
+      return sp.order === 'desc' ? -cmp : cmp;
+    });
+    missing.sort(byName);
+    return present.concat(missing);
+  }
+
   function visibleRepos() {
-    var q = $('repo-filter').value.trim().toLowerCase();
-    if (!q) return repos;
-    return repos.filter(function (r) { return r.full_name.toLowerCase().indexOf(q) !== -1; });
+    var terms = $('repo-filter').value.trim().toLowerCase().split(/\s+/).filter(Boolean);
+    var selectedOnly = $('repo-selected-only').checked;
+    var filtered = repos.filter(function (r) {
+      if (selectedOnly && !r.selected) return false;
+      if (!terms.length) return true;
+      var haystack = (r.full_name + ' ' + (r.description || '') + ' ' + (r.language || '')).toLowerCase();
+      return terms.every(function (t) { return haystack.indexOf(t) !== -1; });
+    });
+    return sortedRepos(filtered);
+  }
+
+  function fmtPushed(r) {
+    if (!r.pushed_at) return '';
+    var bits = ' · updated ' + r.pushed_at.slice(0, 16).replace('T', ' ');
+    if (r.language) bits += ' · ' + r.language;
+    return bits;
   }
 
   function renderRepos() {
     var list = $('repo-list');
     var vis = visibleRepos();
-    var selCount = repos.filter(function (r) { return r.selected; }).length;
+    var dirty = isSelectionDirty();
     $('repo-summary').textContent =
-      repos.length ? (selCount + ' of ' + repos.length + ' selected') : 'Save a GitHub token, then refresh the list.';
-    $('sync-all').disabled = selCount === 0;
+      repos.length
+        ? (savedSelection.size + ' of ' + repos.length + ' selected (saved) · ' + vis.length + ' shown')
+        : 'Save a GitHub token, then refresh the list.';
+    $('sync-all').disabled = savedSelection.size === 0 || dirty;
+    $('repo-save').disabled = !dirty;
+    $('repo-save').classList.toggle('primary', dirty);
+    var saveState = $('repo-save-state');
+    if (dirty) {
+      var n = selectionChangeCount();
+      saveState.textContent = n + ' unsaved change' + (n === 1 ? '' : 's') + ' — click Save selection';
+      saveState.className = 'status-line warn';
+    } else {
+      saveState.textContent = repos.length ? (lastSavedLabel || 'Selection saved') : '';
+      saveState.className = 'status-line muted';
+    }
     if (!vis.length) {
       list.innerHTML = '<p class="hint" style="margin:8px 10px">No repositories match.</p>';
       return;
     }
     list.innerHTML = vis.map(function (r) {
-      var pushed = r.pushed_at ? ' · pushed ' + esc(r.pushed_at.slice(0, 10)) : '';
+      var pushed = fmtPushed(r);
       var badge = r.private ? '<span class="badge private">private</span>' : '<span class="badge">public</span>';
-      var syncBtn = r.selected ? '<button type="button" class="small repo-sync" data-repo="' + esc(r.full_name) + '">Sync</button>' : '';
+      var syncBtn = savedSelection.has(r.full_name) ? '<button type="button" class="small repo-sync" data-repo="' + esc(r.full_name) + '">Sync</button>' : '';
+      var desc = r.description ? '<span class="repo-desc">' + esc(r.description) + '</span>' : '';
       return '<div class="repo">' +
         '<input type="checkbox" class="repo-check" data-repo="' + esc(r.full_name) + '"' + (r.selected ? ' checked' : '') + '>' +
-        '<span class="name"><a href="' + esc(r.html_url) + '" target="_blank" rel="noopener">' + esc(r.full_name) + '</a>' +
-        '<span class="meta">' + pushed + '</span></span>' + badge + syncBtn + '</div>';
+        '<div class="name"><a href="' + esc(r.html_url) + '" target="_blank" rel="noopener">' + esc(r.full_name) + '</a>' +
+        '<span class="meta">' + esc(pushed) + '</span>' + desc + '</div>' + badge + syncBtn + '</div>';
     }).join('');
     list.querySelectorAll('.repo-check').forEach(function (cb) {
       cb.addEventListener('change', function () { toggleRepo(cb.dataset.repo, cb.checked); });
@@ -292,16 +382,23 @@
   function toggleRepo(fullName, on) {
     var repo = repos.find(function (r) { return r.full_name === fullName; });
     if (repo) repo.selected = on;
-    saveSelection().then(renderRepos);
+    renderRepos();
   }
 
   function loadRepos(refresh) {
-    return api('/api/repos' + (refresh ? '?refresh=1' : '')).then(function (data) {
+    var sp = sortParams();
+    var qs = 'sort=' + encodeURIComponent(sp.sort) + '&order=' + encodeURIComponent(sp.order);
+    if (refresh) qs += '&refresh=1';
+    return api('/api/repos?' + qs).then(function (data) {
       if (data.error) {
         $('repo-summary').textContent = data.error;
         return data;
       }
       repos = data.repos || [];
+      savedSelection = new Set(
+        repos.filter(function (r) { return r.selected; }).map(function (r) { return r.full_name; })
+      );
+      lastSavedLabel = '';
       renderRepos();
       return data;
     });
@@ -317,7 +414,7 @@
         $('run-state').textContent = 'Idle';
         $('run-state').className = '';
       }
-      $('sync-all').disabled = st.running || !repos.some(function (r) { return r.selected; });
+      $('sync-all').disabled = st.running || savedSelection.size === 0 || isSelectionDirty();
       if (!runs.length) {
         $('runs').innerHTML = '<p class="hint">No runs yet.</p>';
         return;
@@ -333,6 +430,10 @@
   }
 
   function startSync(repo) {
+    if (isSelectionDirty()) {
+      alert('You have unsaved selection changes. Click "Save selection" first.');
+      return;
+    }
     var body = repo ? { repo: repo } : {};
     return api('/api/sync', { method: 'POST', body: body }).then(function (data) {
       if (data.error) { alert(data.error); }
@@ -384,17 +485,37 @@
   });
 
   $('repo-refresh').addEventListener('click', function () {
+    if (isSelectionDirty() && !confirm('Refreshing from GitHub discards your unsaved selection changes. Continue?')) return;
     $('repo-summary').textContent = 'Loading repositories from GitHub…';
     loadRepos(true);
   });
+  $('repo-save').addEventListener('click', function () {
+    if (!isSelectionDirty()) return;
+    setStatus('repo-save-state', 'Saving…', 'warn');
+    saveSelection().then(function (data) {
+      if (data.error) {
+        setStatus('repo-save-state', data.error, 'bad');
+        return;
+      }
+      savedSelection = new Set(data.selected || []);
+      repos.forEach(function (r) { r.selected = savedSelection.has(r.full_name); });
+      lastSavedLabel = 'Saved ' + new Date().toLocaleTimeString();
+      renderRepos();
+    });
+  });
+  $('repo-reload').addEventListener('click', function () {
+    loadRepos(false);
+  });
   $('repo-filter').addEventListener('input', renderRepos);
+  $('repo-selected-only').addEventListener('change', renderRepos);
+  $('repo-sort').addEventListener('change', renderRepos);
   $('repo-all').addEventListener('click', function () {
     visibleRepos().forEach(function (r) { r.selected = true; });
-    saveSelection().then(renderRepos);
+    renderRepos();
   });
   $('repo-none').addEventListener('click', function () {
-    repos.forEach(function (r) { r.selected = false; });
-    saveSelection().then(renderRepos);
+    visibleRepos().forEach(function (r) { r.selected = false; });
+    renderRepos();
   });
   $('sync-all').addEventListener('click', function () { startSync(null); });
   $('sched-preset').addEventListener('change', function () {

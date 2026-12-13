@@ -23,6 +23,8 @@ class TestGitHubClient(unittest.TestCase):
                     "clone_url": f"https://github.example.invalid/jone/repo-{i}.git",
                     "html_url": "https://example.invalid/",
                     "pushed_at": "2026-01-01T00:00:00Z",
+                    "description": f"Repo number {i}",
+                    "language": "Python" if i % 2 == 0 else None,
                 }
                 for i in range(start, min(start + 100, total))
             ]
@@ -51,6 +53,9 @@ class TestGitHubClient(unittest.TestCase):
         self.assertEqual(len(repos), 102)
         self.assertEqual(repos[0]["full_name"], "jone/repo-0")
         self.assertFalse(repos[1]["private"])
+        self.assertEqual(repos[0]["description"], "Repo number 0")
+        self.assertEqual(repos[0]["language"], "Python")
+        self.assertEqual(repos[1]["language"], "")
         pages = [r for r in self.fake.requests if r["path"] == "/user/repos"]
         self.assertEqual(len(pages), 2)
 

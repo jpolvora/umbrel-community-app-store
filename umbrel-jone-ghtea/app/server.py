@@ -158,14 +158,28 @@ def _make_handler(ctx):
         store.set_config("github_repos_fetched_at", utcnow_iso())
         return repos
 
-    def merged_repos():
+    def merged_repos(sort_key="pushed_at", order="desc"):
         selected = store.selected_set()
         merged = {}
         for repo in store.selected_repos() + store.cached_repos():
             entry = dict(repo)
             entry["selected"] = entry["full_name"] in selected
             merged[entry["full_name"]] = entry
-        return sorted(merged.values(), key=lambda r: r["full_name"])
+        items = list(merged.values())
+        if sort_key == "name":
+            return sorted(
+                items,
+                key=lambda r: r["full_name"].lower(),
+                reverse=(order == "desc"),
+            )
+        # Default: most recently pushed first. Repositories without a
+        # pushed_at always sort last; ties break by name A-Z either way.
+        present = [r for r in items if r.get("pushed_at")]
+        missing = [r for r in items if not r.get("pushed_at")]
+        present.sort(key=lambda r: r["full_name"].lower())
+        present.sort(key=lambda r: r["pushed_at"], reverse=(order == "desc"))
+        missing.sort(key=lambda r: r["full_name"].lower())
+        return present + missing
 
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
@@ -287,10 +301,16 @@ def _make_handler(ctx):
         # -- handlers ---------------------------------------------------------
         def _handle_list_repos(self, query):
             refresh = (query.get("refresh") or ["0"])[0] == "1"
+            sort_key = (query.get("sort") or ["pushed_at"])[0]
+            if sort_key not in ("pushed_at", "name"):
+                sort_key = "pushed_at"
+            order = (query.get("order") or ["desc"])[0]
+            if order not in ("asc", "desc"):
+                order = "desc"
             if refresh or not store.cached_repos():
                 refresh_repos()
             return self._send_json(200, {
-                "repos": merged_repos(),
+                "repos": merged_repos(sort_key, order),
                 "fetched_at": store.get_config("github_repos_fetched_at", ""),
             })
 

@@ -23,11 +23,16 @@ class TestStore(unittest.TestCase):
         self.store.upsert_repos([
             {"full_name": "jone/a", "name": "a", "private": True,
              "clone_url": "https://example.invalid/a.git", "html_url": "",
-             "pushed_at": "2026-01-01T00:00:00Z"},
+             "pushed_at": "2026-01-01T00:00:00Z",
+             "description": "Alpha repo", "language": "Python"},
             {"full_name": "jone/b", "name": "b", "private": False,
              "clone_url": "", "html_url": "", "pushed_at": ""},
         ])
-        self.assertEqual(len(self.store.cached_repos()), 2)
+        cached = self.store.cached_repos()
+        self.assertEqual(len(cached), 2)
+        self.assertEqual(cached[0]["description"], "Alpha repo")
+        self.assertEqual(cached[0]["language"], "Python")
+        self.assertEqual(cached[1]["description"], "")
         self.store.set_selected(["jone/a"])
         selected = self.store.selected_repos()
         self.assertEqual([r["full_name"] for r in selected], ["jone/a"])
@@ -49,6 +54,47 @@ class TestStore(unittest.TestCase):
         self.store.set_selected(["jone/gone"])
         selected = self.store.selected_repos()
         self.assertEqual(selected[0]["name"], "gone")
+
+    def test_migrates_legacy_schema_without_new_columns(self):
+        import sqlite3
+
+        legacy_path = os.path.join(self.tmp.name, "legacy.sqlite3")
+        conn = sqlite3.connect(legacy_path)
+        conn.executescript(
+            """
+            CREATE TABLE repo_cache (
+                full_name TEXT PRIMARY KEY, name TEXT NOT NULL,
+                private INTEGER NOT NULL DEFAULT 0,
+                clone_url TEXT NOT NULL DEFAULT '',
+                html_url TEXT NOT NULL DEFAULT '',
+                pushed_at TEXT NOT NULL DEFAULT ''
+            );
+            CREATE TABLE selected_repos (
+                full_name TEXT PRIMARY KEY, name TEXT NOT NULL,
+                private INTEGER NOT NULL DEFAULT 0,
+                clone_url TEXT NOT NULL DEFAULT '',
+                html_url TEXT NOT NULL DEFAULT '',
+                pushed_at TEXT NOT NULL DEFAULT ''
+            );
+            INSERT INTO repo_cache VALUES
+                ('jone/old', 'old', 0, '', '', '2026-01-01T00:00:00Z');
+            """
+        )
+        conn.commit()
+        conn.close()
+
+        migrated = Store(legacy_path)
+        self.addCleanup(migrated.close)
+        repos = migrated.cached_repos()
+        self.assertEqual(repos[0]["full_name"], "jone/old")
+        self.assertEqual(repos[0]["description"], "")
+        self.assertEqual(repos[0]["language"], "")
+        migrated.upsert_repos([
+            {"full_name": "jone/old", "name": "old", "private": False,
+             "clone_url": "", "html_url": "", "pushed_at": "2026-02-01T00:00:00Z",
+             "description": "Now described", "language": "Go"},
+        ])
+        self.assertEqual(migrated.cached_repos()[0]["description"], "Now described")
 
 
 if __name__ == "__main__":

@@ -25,7 +25,9 @@ CREATE TABLE IF NOT EXISTS repo_cache (
     private INTEGER NOT NULL DEFAULT 0,
     clone_url TEXT NOT NULL DEFAULT '',
     html_url TEXT NOT NULL DEFAULT '',
-    pushed_at TEXT NOT NULL DEFAULT ''
+    pushed_at TEXT NOT NULL DEFAULT '',
+    description TEXT NOT NULL DEFAULT '',
+    language TEXT NOT NULL DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS selected_repos (
     full_name TEXT PRIMARY KEY,
@@ -33,7 +35,9 @@ CREATE TABLE IF NOT EXISTS selected_repos (
     private INTEGER NOT NULL DEFAULT 0,
     clone_url TEXT NOT NULL DEFAULT '',
     html_url TEXT NOT NULL DEFAULT '',
-    pushed_at TEXT NOT NULL DEFAULT ''
+    pushed_at TEXT NOT NULL DEFAULT '',
+    description TEXT NOT NULL DEFAULT '',
+    language TEXT NOT NULL DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS sync_runs (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -59,11 +63,26 @@ class Store:
             self._conn.execute("PRAGMA journal_mode=WAL")
             self._conn.execute("PRAGMA busy_timeout=5000")
             self._conn.executescript(SCHEMA)
+            self._migrate_columns()
             self._conn.commit()
         try:
             os.chmod(db_path, 0o600)
         except OSError:
             pass
+
+    def _migrate_columns(self):
+        """Add description/language columns to databases from older releases."""
+        for table in ("repo_cache", "selected_repos"):
+            cols = {
+                row[1]
+                for row in self._conn.execute(f"PRAGMA table_info({table})")
+            }
+            for column in ("description", "language"):
+                if column not in cols:
+                    self._conn.execute(
+                        f"ALTER TABLE {table} ADD COLUMN {column} "
+                        "TEXT NOT NULL DEFAULT ''"
+                    )
 
     # -- config ---------------------------------------------------------
     def get_config(self, key, default=""):
@@ -86,11 +105,12 @@ class Store:
     def upsert_repos(self, repos):
         with self._lock:
             self._conn.executemany(
-                "INSERT INTO repo_cache(full_name, name, private, clone_url, html_url, pushed_at) "
-                "VALUES(:full_name, :name, :private, :clone_url, :html_url, :pushed_at) "
+                "INSERT INTO repo_cache(full_name, name, private, clone_url, html_url, pushed_at, description, language) "
+                "VALUES(:full_name, :name, :private, :clone_url, :html_url, :pushed_at, :description, :language) "
                 "ON CONFLICT(full_name) DO UPDATE SET "
                 "name=excluded.name, private=excluded.private, clone_url=excluded.clone_url, "
-                "html_url=excluded.html_url, pushed_at=excluded.pushed_at",
+                "html_url=excluded.html_url, pushed_at=excluded.pushed_at, "
+                "description=excluded.description, language=excluded.language",
                 [
                     {
                         "full_name": r["full_name"],
@@ -99,6 +119,8 @@ class Store:
                         "clone_url": r.get("clone_url", ""),
                         "html_url": r.get("html_url", ""),
                         "pushed_at": r.get("pushed_at", ""),
+                        "description": r.get("description", "") or "",
+                        "language": r.get("language", "") or "",
                     }
                     for r in repos
                 ],
@@ -133,11 +155,13 @@ class Store:
                         "clone_url": "",
                         "html_url": "",
                         "pushed_at": "",
+                        "description": "",
+                        "language": "",
                     }
                 self._conn.execute(
                     "INSERT OR REPLACE INTO selected_repos"
-                    "(full_name, name, private, clone_url, html_url, pushed_at) "
-                    "VALUES(:full_name, :name, :private, :clone_url, :html_url, :pushed_at)",
+                    "(full_name, name, private, clone_url, html_url, pushed_at, description, language) "
+                    "VALUES(:full_name, :name, :private, :clone_url, :html_url, :pushed_at, :description, :language)",
                     snapshot,
                 )
                 stored.append(full_name)
@@ -206,6 +230,8 @@ def _row_snapshot(row):
         "clone_url": row["clone_url"],
         "html_url": row["html_url"],
         "pushed_at": row["pushed_at"],
+        "description": row["description"] or "",
+        "language": row["language"] or "",
     }
 
 
@@ -217,4 +243,6 @@ def _repo_dict(row):
         "clone_url": row["clone_url"],
         "html_url": row["html_url"],
         "pushed_at": row["pushed_at"],
+        "description": row["description"] or "",
+        "language": row["language"] or "",
     }

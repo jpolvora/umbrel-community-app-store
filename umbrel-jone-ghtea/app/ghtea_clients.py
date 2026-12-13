@@ -107,6 +107,8 @@ class GitHubClient:
                         "clone_url": item.get("clone_url", ""),
                         "html_url": item.get("html_url", ""),
                         "pushed_at": item.get("pushed_at", "") or "",
+                        "description": item.get("description", "") or "",
+                        "language": item.get("language", "") or "",
                     }
                 )
             if len(data) < 100:

@@ -152,6 +152,46 @@ class TestApi(unittest.TestCase):
         status, data = self.req("POST", "/api/sync", {})
         self.assertEqual(status, 400)
 
+    def test_repo_ordering(self):
+        self.ctx.store.upsert_repos([
+            {"full_name": "jone/b", "name": "b", "private": False,
+             "clone_url": "", "html_url": "", "pushed_at": "2026-03-01T10:00:00Z",
+             "description": "Bee", "language": "Go"},
+            {"full_name": "jone/a", "name": "a", "private": False,
+             "clone_url": "", "html_url": "", "pushed_at": "2026-03-01T10:00:00Z"},
+            {"full_name": "jone/c", "name": "c", "private": False,
+             "clone_url": "", "html_url": "", "pushed_at": "2026-01-01T10:00:00Z"},
+            {"full_name": "jone/d", "name": "d", "private": False,
+             "clone_url": "", "html_url": "", "pushed_at": ""},
+        ])
+
+        def names(path):
+            status, data = self.req("GET", path)
+            self.assertEqual(status, 200)
+            return [r["full_name"] for r in data["repos"]]
+
+        # Default: newest pushed first, ties by name A-Z, missing pushed_at last.
+        self.assertEqual(
+            names("/api/repos"), ["jone/a", "jone/b", "jone/c", "jone/d"]
+        )
+        self.assertEqual(
+            names("/api/repos?sort=pushed_at&order=asc"),
+            ["jone/c", "jone/a", "jone/b", "jone/d"],
+        )
+        self.assertEqual(
+            names("/api/repos?sort=name&order=desc"),
+            ["jone/d", "jone/c", "jone/b", "jone/a"],
+        )
+        # Invalid params fall back to the default ordering.
+        self.assertEqual(
+            names("/api/repos?sort=bogus&order=sideways"),
+            ["jone/a", "jone/b", "jone/c", "jone/d"],
+        )
+        status, data = self.req("GET", "/api/repos")
+        by_name = {r["full_name"]: r for r in data["repos"]}
+        self.assertEqual(by_name["jone/b"]["description"], "Bee")
+        self.assertEqual(by_name["jone/b"]["language"], "Go")
+
     def test_listing_and_selection_persist(self):
         self.configure_all()
         self.select_demo()
