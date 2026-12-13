@@ -67,12 +67,14 @@
 </head>
 <body>
 <main>
-  <span class="eyebrow">ghtea 1.1.0</span>
+  <span class="eyebrow">ghtea 1.2.0</span>
   <h1>GitHub to Gitea synchronizer</h1>
   <p class="sub">
     Pick the GitHub repositories below and ghtea keeps them mirrored into your
     Gitea instance. Missing target repositories are created; existing ones are
-    updated with a forced <code>git push --mirror</code>.
+    updated with a forced <code>git push --mirror</code>. Repositories whose
+    source refs did not change since the last successful sync are skipped
+    without cloning.
   </p>
 
   <section class="card">
@@ -80,6 +82,9 @@
       <strong id="run-state">Idle</strong>
       <span class="meta" id="server-time"></span>
       <span style="flex:1"></span>
+      <label class="checkbox-row" for="sync-force" title="Re-clone and re-push every selected repository even when its source refs are unchanged.">
+        <input type="checkbox" id="sync-force"> Force re-push
+      </label>
       <button id="dry-run" type="button" title="Creates a temporary probe repository on Gitea, pushes a clone of your first selected (or first cached) GitHub repository to it, verifies it, then deletes the probe. Your real repositories are never touched.">Test sync (dry-run)</button>
       <button id="sync-all" class="primary" type="button">Sync selected now</button>
     </div>
@@ -204,7 +209,7 @@
     <div id="runs"><p class="hint">No runs yet.</p></div>
   </section>
 
-  <footer>ghtea 1.1.0 · umbrel-jone community app · tokens stay in this app's data folder</footer>
+  <footer>ghtea 1.2.0 · umbrel-jone community app · tokens stay in this app's data folder</footer>
 </main>
 <script>
 (function () {
@@ -437,6 +442,7 @@
       return;
     }
     var body = repo ? { repo: repo } : {};
+    if ($('sync-force').checked) body.force = true;
     return api('/api/sync', { method: 'POST', body: body }).then(function (data) {
       if (data.error) { alert(data.error); }
       loadRunsAndStatus();

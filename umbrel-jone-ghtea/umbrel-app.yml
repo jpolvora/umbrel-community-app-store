@@ -5,7 +5,7 @@ storage:
 category: developer
 name: ghtea
 icon: https://raw.githubusercontent.com/jpolvora/umbrel-community-app-store/master/umbrel-jone-ghtea/icon.svg
-version: "1.1.0"
+version: "1.2.0"
 tagline: Mirror GitHub repositories into Gitea, on a schedule
 description: >-
   ghtea keeps selected GitHub repositories mirrored into a self-hosted Gitea
@@ -28,22 +28,23 @@ description: >-
   never shown again in the UI, and the UI itself sits behind your Umbrel
   login. Keep Umbrel login and 2FA enabled.
 releaseNotes: >-
-  This update improves the repository picker and adds a safe way to test
-  your GitHub-to-Gitea setup.
+  This update makes recurring syncs much faster: repositories that have not
+  changed on GitHub are no longer re-cloned and re-pushed on every run.
 
 
-  - Search repositories by name, description or language, and sort by last
-  updated (newest first by default) or by name.
+  - ghtea now records the last synced branches and tags for each repository.
+  Scheduled and manual syncs first check the GitHub refs and skip
+  repositories without new commits; only changed repositories are cloned
+  and force-pushed.
 
-  - Repository selection is now explicit: ticking repos marks unsaved
-  changes, then use Save selection (or Reload selection to discard).
+  - The Gitea target is still verified before skipping, and a repository
+  that drifted on the target is re-pushed automatically.
 
-  - New Test sync (dry-run) button: clones a repository to a temporary
-  probe repo on Gitea, verifies it, then deletes the probe. Your real
-  repositories are not touched.
+  - New Force re-push checkbox re-clones and force-pushes every selected
+  repository even when it is unchanged, for example after manual repairs.
 
-  - Fixed creating missing repositories on Gitea (the previous endpoint
-  returned 404, so the first sync of a new repo failed).
+  - Sync history shows skipped repositories with the commit that was
+  verified, and failed repositories are always retried on the next run.
 developer: jpolvora
 website: https://github.com/jpolvora/umbrel-community-app-store
 dependencies: []

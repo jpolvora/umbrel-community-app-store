@@ -16,7 +16,7 @@ from ghtea_cron import CronExpression
 from ghtea_store import Store, utcnow_iso
 from ghtea_sync import SyncEngine
 
-VERSION = "1.1.0"
+VERSION = "1.2.0"
 DEFAULT_CRON = "0 4 * * *"
 OWNER_RE = re.compile(r"^[A-Za-z0-9_.-]+$")
 UI_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "ui.html")
@@ -390,9 +390,18 @@ def _make_handler(ctx):
             # Re-sync snapshots against the cache so clone URLs stay fresh.
             cache = {r["full_name"]: r for r in store.cached_repos()}
             repos = [cache.get(r["full_name"], r) for r in repos]
-            if not ctx.engine.try_start(repos, "manual"):
+            force = bool(body.get("force"))
+            if not ctx.engine.try_start(repos, "manual", force=force):
                 raise HttpProblem(409, "A sync is already running.")
-            return self._send_json(202, {"started": True, "count": len(repos), "trigger": "manual"})
+            return self._send_json(
+                202,
+                {
+                    "started": True,
+                    "count": len(repos),
+                    "trigger": "manual",
+                    "force": force,
+                },
+            )
 
         def _handle_test_sync(self):
             if not store.get_config("github_token"):

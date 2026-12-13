@@ -6,6 +6,7 @@ environment variables, so tokens never appear in argv, URLs, or logs.
 
 from __future__ import annotations
 
+import hashlib
 import os
 import re
 import shutil
@@ -34,6 +35,30 @@ class GitError(Exception):
 def _safe_dir_name(name):
     cleaned = re.sub(r"[^A-Za-z0-9._-]", "_", name)
     return cleaned or "repo"
+
+
+def refs_digest(ls_remote_output):
+    """Fingerprint a `git ls-remote` listing.
+
+    Returns (digest, head_sha). The digest covers every advertised ref
+    except `HEAD` (which is symbolic and may point at a different default
+    branch on the target), so identical digests mean identical branch, tag,
+    and other refs.
+    """
+    refs = []
+    head = ""
+    for line in (ls_remote_output or "").splitlines():
+        sha, _, ref = line.partition("\t")
+        sha, ref = sha.strip(), ref.strip()
+        if not sha or not ref:
+            continue
+        if ref == "HEAD":
+            head = sha
+            continue
+        refs.append(f"{ref} {sha}")
+    refs.sort()
+    digest = hashlib.sha256("\n".join(refs).encode("utf-8")).hexdigest()
+    return digest, head
 
 
 class SyncEngine:
@@ -87,24 +112,26 @@ class SyncEngine:
         ]
 
     # -- public entry points ------------------------------------------------
-    def try_start(self, repos, trigger):
+    def try_start(self, repos, trigger, force=False):
         """Start a background sync; return False when one is already running."""
         if not self._lock.acquire(blocking=False):
             return False
         self._running = True
         thread = threading.Thread(
-            target=self._run_background, args=(list(repos), trigger), daemon=True
+            target=self._run_background,
+            args=(list(repos), trigger, force),
+            daemon=True,
         )
         thread.start()
         return True
 
-    def run_all(self, repos, trigger):
+    def run_all(self, repos, trigger, force=False):
         """Blocking sync (used by tests). Returns a summary dict."""
         if not self._lock.acquire(blocking=False):
             raise RuntimeError("sync already running")
         self._running = True
         try:
-            return self._run_all_locked(list(repos), trigger)
+            return self._run_all_locked(list(repos), trigger, force)
         finally:
             self._running = False
             self._lock.release()
@@ -140,9 +167,9 @@ class SyncEngine:
             self.current_repo = None
             self._lock.release()
 
-    def _run_background(self, repos, trigger):
+    def _run_background(self, repos, trigger, force=False):
         try:
-            self._run_all_locked(repos, trigger)
+            self._run_all_locked(repos, trigger, force)
         except Exception as exc:  # preflight failures land here too
             print(f"[ghtea] sync aborted: {redact(str(exc), self._secrets())}", flush=True)
         finally:
@@ -151,7 +178,7 @@ class SyncEngine:
             self._lock.release()
 
     # -- core -----------------------------------------------------------------
-    def _run_all_locked(self, repos, trigger):
+    def _run_all_locked(self, repos, trigger, force=False):
         gitea, owner, _ = self._gitea_client()
         github_token = self._github_token()
         # Resolve the Gitea login once: it is the git username for pushes.
@@ -164,16 +191,37 @@ class SyncEngine:
             started = time.monotonic()
             clone_dir = os.path.join(self.tmp_root, _safe_dir_name(repo["name"]))
             try:
-                detail = self._sync_one(
-                    repo, gitea, owner, github_token, gitea_username, clone_dir, secrets
+                detail, skipped = self._sync_one(
+                    repo,
+                    gitea,
+                    owner,
+                    github_token,
+                    gitea_username,
+                    clone_dir,
+                    secrets,
+                    force=force,
                 )
                 detail += f" ({time.monotonic() - started:.1f}s)"
                 self.store.finish_run(run_id, "success", detail)
-                results.append({"repo": repo["full_name"], "status": "success", "detail": detail})
+                results.append(
+                    {
+                        "repo": repo["full_name"],
+                        "status": "success",
+                        "skipped": skipped,
+                        "detail": detail,
+                    }
+                )
             except Exception as exc:
                 detail = redact(str(exc), secrets)[:1000]
                 self.store.finish_run(run_id, "failed", detail)
-                results.append({"repo": repo["full_name"], "status": "failed", "detail": detail})
+                results.append(
+                    {
+                        "repo": repo["full_name"],
+                        "status": "failed",
+                        "skipped": False,
+                        "detail": detail,
+                    }
+                )
             finally:
                 shutil.rmtree(clone_dir, ignore_errors=True)
         self.current_repo = None
@@ -318,8 +366,20 @@ class SyncEngine:
         run(["clone", "--bare", work, bare_dir])
         shutil.rmtree(work, ignore_errors=True)
 
-    def _sync_one(self, repo, gitea, owner, github_token, gitea_username, clone_dir, secrets):
+    def _sync_one(
+        self,
+        repo,
+        gitea,
+        owner,
+        github_token,
+        gitea_username,
+        clone_dir,
+        secrets,
+        *,
+        force=False,
+    ):
         name = repo["name"]
+        full_name = repo["full_name"]
         exists = gitea.repo_exists(owner, name)
         created = False
         if not exists:
@@ -330,6 +390,43 @@ class SyncEngine:
                 owner=owner,
             )
             created = True
+        if self.push_url_override:
+            push_url = self.push_url_override(owner, name)
+        else:
+            push_url = gitea.push_url(owner, name)
+
+        # Fingerprint the source refs first: one cheap ls-remote instead of a
+        # full mirror clone. When the fingerprint matches the last successful
+        # sync and the target still carries the same refs, there is nothing
+        # to transfer.
+        source_hash, source_head = self._refs_fingerprint(
+            repo["clone_url"],
+            username="x-access-token",
+            password=github_token,
+            secrets=secrets,
+        )
+        if not force and not created:
+            state = self.store.get_sync_state(full_name)
+            if (
+                state
+                and state.get("target_owner") == owner
+                and state.get("source_refs_hash") == source_hash
+            ):
+                target_hash, _ = self._refs_fingerprint(
+                    push_url,
+                    username=gitea_username,
+                    password=gitea.token,
+                    secrets=secrets,
+                )
+                if target_hash == source_hash:
+                    self.store.touch_sync_state(full_name)
+                    short = (source_head or state.get("source_head") or "")[:7]
+                    suffix = f" at {short}" if short else ""
+                    return (
+                        f"already up to date{suffix} - skipped {owner}/{name}",
+                        True,
+                    )
+
         os.makedirs(self.tmp_root, exist_ok=True)
         self._git(
             ["clone", "--mirror", repo["clone_url"], clone_dir],
@@ -337,18 +434,32 @@ class SyncEngine:
             password=github_token,
             secrets=secrets,
         )
-        if self.push_url_override:
-            push_url = self.push_url_override(owner, name)
-        else:
-            push_url = gitea.push_url(owner, name)
         self._git(
             ["-C", clone_dir, "push", "--mirror", push_url],
             username=gitea_username,
             password=gitea.token,
             secrets=secrets,
         )
+        # Record only after a successful push, so a failed transfer is retried
+        # on the next run instead of being skipped as unchanged.
+        self.store.record_sync_state(
+            full_name,
+            owner=owner,
+            refs_hash=source_hash,
+            head_sha=source_head,
+            source_pushed_at=repo.get("pushed_at", ""),
+        )
         action = "created and synced" if created else "updated"
-        return f"{action} {owner}/{name}"
+        return f"{action} {owner}/{name}", False
+
+    def _refs_fingerprint(self, url, *, username, password, secrets):
+        output = self._git(
+            ["ls-remote", url],
+            username=username,
+            password=password,
+            secrets=secrets,
+        )
+        return refs_digest(output)
 
     def _git(self, args, *, username, password, secrets):
         env = dict(os.environ)
@@ -377,3 +488,4 @@ class SyncEngine:
         if proc.returncode != 0:
             tail = redact((proc.stderr or proc.stdout or "").strip(), secrets)
             raise GitError(f"git {verb} failed: {tail[-800:]}")
+        return proc.stdout

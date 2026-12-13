@@ -62,7 +62,10 @@ ghtea mirrors selected GitHub repositories into a Gitea instance. Open the
 app, save a GitHub token, configure the Gitea target (URL, owner, API token),
 tick the repositories to sync, then sync manually or enable the built-in
 cron schedule (for example daily at 04:00). Missing target repositories are
-created on Gitea; existing ones are updated.
+created on Gitea; existing ones are updated. Repositories whose source refs
+did not change since the last successful sync are skipped without cloning,
+so scheduled runs only transfer recent updates (use Force re-push to
+override).
 
 **Safety warning:** sync force-updates the Gitea target (`git push --mirror`):
 commits that exist only on the Gitea side are overwritten. Deselecting a

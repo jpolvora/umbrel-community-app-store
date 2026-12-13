@@ -132,7 +132,7 @@ class TestApi(unittest.TestCase):
             self.assertIn(b"GitHub to Gitea synchronizer", resp.read())
         status, data = self.req("GET", "/healthz")
         self.assertEqual(status, 200)
-        self.assertEqual(data["version"], "1.1.0")
+        self.assertEqual(data["version"], "1.2.0")
 
     def test_tokens_never_returned(self):
         self.configure_all()
@@ -224,11 +224,24 @@ class TestApi(unittest.TestCase):
             self.ctx.engine._lock.release()
         status, data = self.req("POST", "/api/sync", {})
         self.assertEqual(status, 202)
+        self.assertFalse(data.get("force"))
         self.assertTrue(self.wait_runs_done(1))
         runs = self.ctx.store.list_runs(5)
         self.assertEqual(runs[0]["status"], "success")
         self.assertEqual(self.state["creates"], 1)
         self.assertEqual(support.ref_map(self.target_bare), support.ref_map(self.source_bare))
+
+        # An unchanged repository is skipped on the next run.
+        status, data = self.req("POST", "/api/sync", {})
+        self.assertEqual(status, 202)
+        self.assertTrue(self.wait_runs_done(2))
+        self.assertIn("skipped", self.ctx.store.list_runs(5)[0]["detail"])
+
+        # Force re-push bypasses the fingerprint check.
+        status, data = self.req("POST", "/api/sync", {"force": True})
+        self.assertEqual((status, data.get("force")), (202, True))
+        self.assertTrue(self.wait_runs_done(3))
+        self.assertNotIn("skipped", self.ctx.store.list_runs(5)[0]["detail"])
 
     def test_dry_run_requires_config(self):
         status, data = self.req("POST", "/api/test/sync", {})

@@ -89,8 +89,62 @@ class TestSyncEngine(unittest.TestCase):
         summary = self.engine.run_all([self.repo], "schedule")
         self.assertEqual(summary["results"][0]["status"], "success")
         self.assertIn("updated", summary["results"][0]["detail"])
+        self.assertFalse(summary["results"][0]["skipped"])
         self.assertEqual(self.state["creates"], 1)  # not recreated
         self.assertEqual(support.ref_map(self.target_bare), support.ref_map(self.source_bare))
+
+    def test_unchanged_repo_is_skipped_without_clone_or_push(self):
+        first = self.engine.run_all([self.repo], "manual")
+        self.assertFalse(first["results"][0]["skipped"])
+        state = self.store.get_sync_state("jone/demo")
+        self.assertTrue(state["source_refs_hash"])
+        self.assertTrue(state["synced_at"])
+
+        calls = self._record_git()
+        second = self.engine.run_all([self.repo], "schedule")
+        result = second["results"][0]
+        self.assertEqual(result["status"], "success")
+        self.assertTrue(result["skipped"])
+        self.assertIn("skipped", result["detail"])
+        self.assertEqual(self.state["creates"], 1)
+        self.assertFalse(any("clone" in args for args in calls))
+        self.assertFalse(any("push" in args for args in calls))
+        self.assertEqual(support.ref_map(self.target_bare), support.ref_map(self.source_bare))
+        # Checking an unchanged repo never clears the recorded sync time.
+        self.assertEqual(self.store.get_sync_state("jone/demo")["synced_at"], state["synced_at"])
+
+    def test_force_re_pushes_unchanged_repo(self):
+        self.engine.run_all([self.repo], "manual")
+        calls = self._record_git()
+        summary = self.engine.run_all([self.repo], "manual", force=True)
+        result = summary["results"][0]
+        self.assertFalse(result["skipped"])
+        self.assertIn("updated", result["detail"])
+        self.assertTrue(any("push" in args for args in calls))
+
+    def test_target_drift_triggers_resync(self):
+        self.engine.run_all([self.repo], "manual")
+        # Extra ref added directly on the target: the next sync must restore
+        # the mirror instead of trusting the stored fingerprint.
+        support.run_git(["branch", "drift"], cwd=self.work)
+        support.run_git(["push", self.target_bare, "drift"], cwd=self.work)
+        self.assertIn("refs/heads/drift", support.ref_map(self.target_bare))
+        summary = self.engine.run_all([self.repo], "schedule")
+        result = summary["results"][0]
+        self.assertFalse(result["skipped"])
+        self.assertIn("updated", result["detail"])
+        self.assertEqual(support.ref_map(self.target_bare), support.ref_map(self.source_bare))
+
+    def _record_git(self):
+        calls = []
+        original = self.engine._git
+
+        def wrapped(args, **kwargs):
+            calls.append(list(args))
+            return original(args, **kwargs)
+
+        self.engine._git = wrapped
+        return calls
 
     def test_failure_isolated_and_recorded(self):
         bad = dict(self.repo, full_name="jone/nope", name="nope",
@@ -102,6 +156,8 @@ class TestSyncEngine(unittest.TestCase):
         self.assertEqual(runs["jone/nope"]["status"], "failed")
         self.assertNotIn("github-test-token", runs["jone/nope"]["detail"])
         self.assertNotIn("gitea-test-token", runs["jone/nope"]["detail"])
+        # A failed repository is retried next time, never remembered as synced.
+        self.assertIsNone(self.store.get_sync_state("jone/nope"))
         # The good repo still synced despite the earlier failure.
         self.assertEqual(support.ref_map(self.target_bare), support.ref_map(self.source_bare))
 

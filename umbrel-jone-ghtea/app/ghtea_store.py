@@ -48,6 +48,15 @@ CREATE TABLE IF NOT EXISTS sync_runs (
     finished_at TEXT,
     detail TEXT NOT NULL DEFAULT ''
 );
+CREATE TABLE IF NOT EXISTS repo_sync_state (
+    full_name TEXT PRIMARY KEY,
+    target_owner TEXT NOT NULL DEFAULT '',
+    source_refs_hash TEXT NOT NULL DEFAULT '',
+    source_head TEXT NOT NULL DEFAULT '',
+    source_pushed_at TEXT NOT NULL DEFAULT '',
+    checked_at TEXT NOT NULL DEFAULT '',
+    synced_at TEXT NOT NULL DEFAULT ''
+);
 """
 
 
@@ -177,6 +186,59 @@ class Store:
 
     def selected_set(self):
         return {repo["full_name"] for repo in self.selected_repos()}
+
+    # -- per-repository sync state ---------------------------------------
+    def get_sync_state(self, full_name):
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM repo_sync_state WHERE full_name = ?", (full_name,)
+            ).fetchone()
+        return dict(row) if row else None
+
+    def record_sync_state(
+        self, full_name, *, owner, refs_hash, head_sha, source_pushed_at
+    ):
+        """Remember the source refs that the target now mirrors."""
+        now = utcnow_iso()
+        with self._lock:
+            self._conn.execute(
+                "INSERT INTO repo_sync_state"
+                "(full_name, target_owner, source_refs_hash, source_head, "
+                "source_pushed_at, checked_at, synced_at) "
+                "VALUES(?, ?, ?, ?, ?, ?, ?) "
+                "ON CONFLICT(full_name) DO UPDATE SET "
+                "target_owner=excluded.target_owner, "
+                "source_refs_hash=excluded.source_refs_hash, "
+                "source_head=excluded.source_head, "
+                "source_pushed_at=excluded.source_pushed_at, "
+                "checked_at=excluded.checked_at, synced_at=excluded.synced_at",
+                (
+                    full_name,
+                    owner,
+                    refs_hash,
+                    head_sha or "",
+                    source_pushed_at or "",
+                    now,
+                    now,
+                ),
+            )
+            self._conn.commit()
+
+    def touch_sync_state(self, full_name):
+        """Mark an unchanged repository as checked without changing its refs."""
+        with self._lock:
+            self._conn.execute(
+                "UPDATE repo_sync_state SET checked_at = ? WHERE full_name = ?",
+                (utcnow_iso(), full_name),
+            )
+            self._conn.commit()
+
+    def sync_states(self):
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM repo_sync_state ORDER BY full_name"
+            ).fetchall()
+        return [dict(row) for row in rows]
 
     # -- sync runs --------------------------------------------------------
     def start_run(self, repo_full_name, trigger):

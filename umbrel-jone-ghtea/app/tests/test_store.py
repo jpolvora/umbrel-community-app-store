@@ -40,6 +40,36 @@ class TestStore(unittest.TestCase):
         self.store.set_selected([])
         self.assertEqual(self.store.selected_repos(), [])
 
+    def test_sync_state_roundtrip_and_touch(self):
+        self.assertIsNone(self.store.get_sync_state("jone/a"))
+        self.store.record_sync_state(
+            "jone/a",
+            owner="jone",
+            refs_hash="abc123",
+            head_sha="deadbeef",
+            source_pushed_at="2026-01-01T00:00:00Z",
+        )
+        state = self.store.get_sync_state("jone/a")
+        self.assertEqual(state["target_owner"], "jone")
+        self.assertEqual(state["source_refs_hash"], "abc123")
+        self.assertEqual(state["source_head"], "deadbeef")
+        self.assertTrue(state["synced_at"])
+
+        self.store.touch_sync_state("jone/a")
+        touched = self.store.get_sync_state("jone/a")
+        self.assertEqual(touched["source_refs_hash"], "abc123")
+        self.assertEqual(touched["synced_at"], state["synced_at"])
+
+        self.store.record_sync_state(
+            "jone/a",
+            owner="jone",
+            refs_hash="def456",
+            head_sha="cafe",
+            source_pushed_at="",
+        )
+        self.assertEqual(self.store.get_sync_state("jone/a")["source_refs_hash"], "def456")
+        self.assertEqual(len(self.store.sync_states()), 1)
+
     def test_runs_lifecycle(self):
         rid = self.store.start_run("jone/a", "manual")
         self.assertEqual(self.store.list_runs()[0]["status"], "running")

@@ -5,9 +5,17 @@ The single-page UI walks through: (1) save a GitHub token, (2) configure the
 Gitea target (base URL, owner, API token), (3) tick the repositories to sync,
 (4) optionally enable a cron schedule (e.g. `0 4 * * *` for daily 04:00).
 
-Each sync bare-clones the source (`git clone --mirror`), checks whether the
-target repository exists on Gitea, creates it via the Gitea API when missing,
-and force-updates it with `git push --mirror`.
+Each sync checks whether the target repository exists on Gitea, creates it via
+the Gitea API when missing, then fingerprints the source refs with
+`git ls-remote`. Repositories whose refs match the last successful sync (and
+whose target still carries the same refs) are skipped without cloning.
+Changed repositories are bare-cloned (`git clone --mirror`) and force-updated
+with `git push --mirror`; the successful ref fingerprint is stored per
+repository in `<DATA_DIR>/ghtea.sqlite3`.
+
+Use the **Force re-push** checkbox (or `{"force": true}` on `POST /api/sync`)
+to ignore the stored fingerprint and re-clone/re-push every selected
+repository, for example after repairing a target manually.
 
 > **Safety:** the forced push overwrites commits that exist only on the Gitea
 > target. Deselecting a repository stops future syncs; it never deletes the

@@ -7,7 +7,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-USER_AGENT = "ghtea/1.1.0"
+USER_AGENT = "ghtea/1.2.0"
 
 
 class ApiError(Exception):
