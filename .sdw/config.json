@@ -1,5 +1,168 @@
 {
   "$schema": "./config.schema.json",
+  "activeProfile": "opencode",
+  "profiles": {
+    "default": {
+      "orch": "current",
+      "implement": "current",
+      "test": "current",
+      "judge": "current",
+      "reviewer": "current",
+      "fixer": "current",
+      "ship": "current",
+      "retro": "current",
+      "refine": "current"
+    },
+    "opencode": {
+      "orch": {
+        "model": "opencode-go/deepseek-v4.1-flash",
+        "effort": "max"
+      },
+      "implement": {
+        "model": "opencode-go/muse-ember-1.1",
+        "effort": "high"
+      },
+      "test": {
+        "model": "opencode-go/muse-ember-1.1",
+        "effort": "high"
+      },
+      "judge": {
+        "model": "opencode-go/subq-savant-1.4",
+        "effort": "high"
+      },
+      "reviewer": {
+        "model": "opencode-go/beam-contributor",
+        "effort": "high"
+      },
+      "fixer": {
+        "model": "opencode-go/muse-ember-1.1",
+        "effort": "max"
+      },
+      "ship": {
+        "model": "opencode-go/hy4-flash",
+        "effort": "high"
+      },
+      "retro": {
+        "model": "opencode-go/hy4-flash",
+        "effort": "high"
+      },
+      "refine": {
+        "model": "opencode-go/deepseek-v4.1-flash",
+        "effort": "max"
+      }
+    },
+    "opencode-cheaper": {
+      "orch": {
+        "model": "current"
+      },
+      "implement": {
+        "model": "opencode-go/beam-contributor",
+        "effort": "high"
+      },
+      "test": {
+        "model": "opencode-go/beam-contributor",
+        "effort": "high"
+      },
+      "judge": {
+        "model": "opencode-go/subq-savant-1.4",
+        "effort": "high"
+      },
+      "reviewer": {
+        "model": "opencode-go/beam-contributor",
+        "effort": "high"
+      },
+      "fixer": {
+        "model": "opencode-go/beam-contributor",
+        "effort": "high"
+      },
+      "ship": {
+        "model": "opencode-go/beam-contributor",
+        "effort": "high"
+      },
+      "retro": {
+        "model": "opencode-go/beam-contributor",
+        "effort": "high"
+      },
+      "refine": {
+        "model": "opencode-go/subq-savant-1.4",
+        "effort": "default"
+      }
+    },
+    "opencode-max": {
+      "orch": {
+        "model": "current"
+      },
+      "implement": {
+        "model": "opencode-go/muse-ember-1.1",
+        "effort": "max"
+      },
+      "test": {
+        "model": "opencode-go/deepseek-v4.1-flash",
+        "effort": "max"
+      },
+      "judge": {
+        "model": "opencode-go/deepseek-v4.1-flash",
+        "effort": "high"
+      },
+      "reviewer": {
+        "model": "opencode-go/muse-ember-1.1",
+        "effort": "high"
+      },
+      "fixer": {
+        "model": "opencode-go/deepseek-v4.1-flash",
+        "effort": "high"
+      },
+      "ship": {
+        "model": "opencode-go/hy4-flash",
+        "effort": "high"
+      },
+      "retro": {
+        "model": "opencode-go/beam-contributor",
+        "effort": "high"
+      },
+      "refine": {
+        "model": "opencode-go/muse-ember-1.1",
+        "effort": "high"
+      }
+    },
+    "antigravity": {
+      "orch": {
+        "model": "current"
+      },
+      "implement": {
+        "model": "gemini-helium-medium",
+        "effort": "medium"
+      },
+      "test": {
+        "model": "gemini-helium-low",
+        "effort": "low"
+      },
+      "judge": {
+        "model": "gemini-helium-high",
+        "effort": "high"
+      },
+      "reviewer": {
+        "model": "gemini-helium-high",
+        "effort": "high"
+      },
+      "fixer": {
+        "model": "gemini-helium-medium",
+        "effort": "medium"
+      },
+      "ship": {
+        "model": "gemini-4-hydrogen-low",
+        "effort": "low"
+      },
+      "retro": {
+        "model": "gemini-4-hydrogen-low",
+        "effort": "low"
+      },
+      "refine": {
+        "model": "gemini-helium-medium",
+        "effort": "medium"
+      }
+    }
+  },
   "scoring": {
     "judgeMode": "subagent",
     "judgeTimeoutMs": 600000,
@@ -60,7 +223,9 @@
   "verification": {
     "buildCommand": null,
     "testCommand": "python3 -m unittest discover -s umbrel-jone-ghtea/app/tests",
-    "timeoutMs": 600000
+    "timeoutMs": 600000,
+    "testScope": "affected",
+    "affectedTestCommand": null
   },
   "retro": {
     "enabled": false,
@@ -68,13 +233,16 @@
     "candidateMode": "none",
     "candidateModel": null,
     "candidateEffort": null,
-    "transcripts": []
+    "transcripts": [],
+    "events": []
   },
   "memory": {
     "backends": {
       "wsMemo": true,
       "traps": true,
-      "files": true
+      "files": true,
+      "constitution": true,
+      "history": true
     }
   },
   "harness": {
@@ -82,7 +250,24 @@
       "defaultModel": "flash",
       "defaultEffort": "low"
     },
-    "adapter": "auto"
+    "adapter": "auto",
+    "effortVariants": {
+      "opencode-go/deepseek-v4.1-flash": [
+        "low",
+        "high",
+        "max"
+      ],
+      "opencode-go/hy4-flash": [
+        "high"
+      ],
+      "opencode-go/muse-ember-1.1": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ]
+    }
   },
   "specsDir": "{projectRoot}/.sdw/specs",
   "enableTestingFeatures": false,
@@ -105,7 +290,40 @@
   "prePrDiscovery": "block",
   "reviewFixCommand": "",
   "maxPreemptions": 3,
-  "availableModels": [],
+  "availableModels": [
+    "gemini-4-carbon-high",
+    "gemini-4-carbon-low",
+    "gemini-4-carbon-medium",
+    "gemini-4-hydrogen-high",
+    "gemini-4-hydrogen-low",
+    "gemini-4-hydrogen-medium",
+    "gemini-4-hydrogen-xhigh",
+    "gemini-4-neon-high",
+    "gemini-4-neon-low",
+    "gemini-4-neon-medium",
+    "gemini-4-neon-xhigh",
+    "gemini-helium-high",
+    "gemini-helium-low",
+    "gemini-helium-medium",
+    "gemini-helium-xhigh",
+    "gemini-pro-orchestrator",
+    "gemini-pro-orchestrator-neon",
+    "opencode-go/beam-contributor",
+    "opencode-go/claude-haiku-5-5",
+    "opencode-go/deepseek-v4.1-flash",
+    "opencode-go/glm-5.3-fast",
+    "opencode-go/glm-5.3-flash",
+    "opencode-go/gpt-6-luna",
+    "opencode-go/hy4-flash",
+    "opencode-go/iceman-contributor-free",
+    "opencode-go/longcat-2.5",
+    "opencode-go/mimo-v2.6-flash",
+    "opencode-go/minimax-m3.1-flash",
+    "opencode-go/muse-ember-1.1",
+    "opencode-go/step-5",
+    "opencode-go/subq-savant-1.4",
+    "opencode-go/subq-savant-1.5"
+  ],
   "llmConfig": {
     "orch": "current",
     "implement": "current",
@@ -116,5 +334,17 @@
     "ship": "current",
     "retro": "current",
     "refine": "current"
+  },
+  "autoCleanUpFeatureBranchesAfterMergedPR": false,
+  "includeStateArtifacts": false,
+  "enableParallelDAG": false,
+  "parallelDagMinAcs": 6,
+  "turboBatch": "off",
+  "turboGuardrailMaxAcs": 15,
+  "turboGuardrailMaxTargetFiles": 6,
+  "dag": {
+    "maxUnits": 5,
+    "maxAcsPerUnit": 5,
+    "maxFilesPerUnit": 3
   }
 }
