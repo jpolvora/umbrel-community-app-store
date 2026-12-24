@@ -10,8 +10,8 @@ If a change breaks a guarantee, the change is wrong — or the guarantee must be
 
 | Guarantee | What it means for consumers | What maintainers must do |
 |---|---|---|
-| **Zero runtime dependencies** | Installed skills never require `npm install`, a compiler, or a system binary beyond git and Node.js. | Use only the Node.js 22 **standard library** in `scripts/*.cjs`; no runtime `dependencies` in packaged skills. |
-| **Node.js 22 CommonJS** | Scripts run on the documented runtime without transpilation. | Author `.cjs` files with `require`; no ESM-only APIs, no TypeScript build step. |
+| **Zero runtime dependencies** | Installed skills never require `npm install`, a compiler, or a system binary beyond git and Node.js. | Use only the Node.js 22.20+ **standard library** in `scripts/*.cjs`; no runtime `dependencies` in packaged skills. |
+| **Node.js 22.20+ CommonJS** | Scripts run on the documented runtime without transpilation. | Author `.cjs` files with `require`; no ESM-only APIs, no TypeScript build step. |
 | **Deterministic tool anchors** | Every workflow step exposes an explicit CLI command with pass/fail exit codes, so results are reproducible. | Never hide behavior behind prompts alone; add a `scripts/*.cjs` anchor and document its command. |
 | **Harness & agent agnostic** | Nothing depends on a specific vendor, IDE, agent runtime, or proprietary API. | Use files, CLI, stdin/stdout, Markdown/JSON/YAML. No vendor SDKs, no hidden host callbacks. |
 | **File-based contracts** | Specs, state, evidence, reports, and configuration are inspectable and diffable. | Store durable information in files with documented schemas; no opaque databases for product state. |

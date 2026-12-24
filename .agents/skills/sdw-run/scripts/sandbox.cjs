@@ -678,6 +678,15 @@ function readPromoteSpecAcs(sourceRoot, cloneRoot, slug, config) {
   return [];
 }
 
+function quotePathForCommand(value) {
+  const str = String(value);
+  if (process.platform === 'win32') {
+    if (/["\r\n]/.test(str)) throw new Error(`Unsafe path for command substitution: ${str}`);
+    return `"${str}"`;
+  }
+  return `'${str.replace(/'/g, "'\\''")}'`;
+}
+
 function runPromoteGateCommand(sourceRoot, command) {
   return spawnSync(command, {
     cwd: sourceRoot,
@@ -687,21 +696,93 @@ function runPromoteGateCommand(sourceRoot, command) {
   });
 }
 
+// Spec 00153 AC4 (round-2 fix): loadConfig merges
+// DEFAULT_CONFIG.enableTestingFeatures (false), so a merged
+// enableTestingFeatures:false cannot distinguish an omitted key from an
+// explicit false. Only an explicit false disables testing; an absent key
+// preserves the legacy promote behavior (gates run). The merged config
+// carries config.raw (the raw file content); direct configs fall back to
+// their own key presence.
+function isTestingExplicitlyDisabled(config) {
+  if (!config || typeof config !== 'object') return false;
+  const raw = config.raw;
+  if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+    if (!Object.prototype.hasOwnProperty.call(raw, 'enableTestingFeatures')) return false;
+    return raw.enableTestingFeatures === false;
+  }
+  if (!Object.prototype.hasOwnProperty.call(config, 'enableTestingFeatures')) return false;
+  return config.enableTestingFeatures === false;
+}
+
 function evaluatePromotedResult(ctx) {
   const { sourceRoot, cloneRoot, runId, slug, config, threshold } = ctx;
   const facts = { gates: {}, score: undefined, judge: null, review: null };
   const verification = (config && config.verification) || {};
   const gateSpecs = [];
   const reqBuild = Boolean((config && config.requiredBuild) || (typeof verification.buildCommand === 'string' && verification.buildCommand.trim()));
-  const reqTests = Boolean((config && config.runAllTests) || (typeof verification.testCommand === 'string' && verification.testCommand.trim()));
+  // Spec 00153 AC4: with enableTestingFeatures:false test gates stay skipped
+  // exactly as today and the selector is never invoked, at every promote gate.
+  // Absence is not disabling: loadConfig merges DEFAULT_CONFIG (false), so an
+  // omitted key must preserve the legacy promote behavior (gates run) and
+  // only an explicit false skips. The merged config carries config.raw, so
+  // check the raw file presence first; direct (unmerged) configs fall back to
+  // their own key presence.
+  const testingDisabled = isTestingExplicitlyDisabled(config);
+  const reqTests = !testingDisabled && Boolean((config && config.runAllTests) || (typeof verification.testCommand === 'string' && verification.testCommand.trim()));
   if (reqBuild) gateSpecs.push(['build', (typeof verification.buildCommand === 'string' && verification.buildCommand.trim()) || 'npm run build']);
-  if (reqTests) gateSpecs.push(['test', (typeof verification.testCommand === 'string' && verification.testCommand.trim()) || 'npm test']);
+  const fullTestCommand = (typeof verification.testCommand === 'string' && verification.testCommand.trim()) || 'npm test';
+  const resolvePromoteTestSelection = () => {
+    const result = { command: fullTestCommand, scope: 'affected', fallbackReason: null, selected: [], total: 0, selectorMs: 0 };
+    let selector = null;
+    try { selector = require('./test_selection.cjs'); } catch (e) {}
+    const scope = selector && typeof selector.resolveTestScope === 'function'
+      ? selector.resolveTestScope(verification)
+      : (verification.testScope === 'full' ? 'full' : 'affected');
+    result.scope = scope;
+    if (scope === 'full') { result.fallbackReason = 'full-mode'; return result; }
+    if (ctx.fullTests === true || (ctx.state && ctx.state.verification && ctx.state.verification.fullTests === true)) {
+      result.fallbackReason = 'full-mode';
+      return result;
+    }
+    const affectedCommand = typeof verification.affectedTestCommand === 'string' && verification.affectedTestCommand.trim().length > 0
+      ? verification.affectedTestCommand
+      : null;
+    if (!affectedCommand) { result.fallbackReason = 'no-affected-command'; return result; }
+    if (!selector || typeof selector.selectAffectedTests !== 'function') {
+      result.fallbackReason = 'selector-error';
+      return result;
+    }
+    let changed = null;
+    if (ctx.prePromoteTip) {
+      const diffOut = tryGit(sourceRoot, ['diff', '--name-only', ctx.prePromoteTip]);
+      if (diffOut === null) { result.fallbackReason = 'selector-error'; return result; }
+      changed = diffOut ? diffOut.split(/\r?\n/).map(line => normalizePath(line.trim())).filter(Boolean) : [];
+    }
+    const selectorStart = Date.now();
+    const selection = selector.selectAffectedTests({
+      root: sourceRoot,
+      changed,
+      testPatterns: config && config.implementation && config.implementation.testPatterns,
+      maxImportDepth: 1
+    });
+    result.selectorMs = Date.now() - selectorStart;
+    result.selected = Array.isArray(selection.selected) ? selection.selected : [];
+    result.total = typeof selection.total === 'number' ? selection.total : 0;
+    if (selection.mode === 'affected') {
+      result.command = affectedCommand.replace(/\{files\}/g, result.selected.map(s => quotePathForCommand(s.file)).join(' '));
+      return result;
+    }
+    result.fallbackReason = selection.fallbackReason || 'selector-error';
+    return result;
+  };
   // Gates run at the top of every evaluation attempt: when the review step
   // moves the tip (fixer commits), the retry loop re-judges and re-reviews
   // the new tip, and it must also re-run the gates on it before ship-ready
   // can be recorded for that tip.
   const runPromoteGates = () => {
     facts.gates = {};
+    // Spec 00153 AC4: keep the Step 4 skipped shape when testing is disabled.
+    if (testingDisabled) facts.gates.test = { status: 'skipped', reason: 'enableTestingFeatures is false' };
     for (const [gateName, command] of gateSpecs) {
       const started = Date.now();
       const proc = runPromoteGateCommand(sourceRoot, command);
@@ -712,6 +793,25 @@ function evaluatePromotedResult(ctx) {
         throw promoteEvalError(`verification gate "${gateName}" failed on the merged feature branch (gate ${gateName}): ${detail || 'command exited non-zero'}`, facts);
       }
       facts.gates[gateName] = { status: 'passed', exitCode: 0, durationMs };
+    }
+    if (reqTests) {
+      const testSelectionResult = resolvePromoteTestSelection();
+      const manifest = {
+        scope: testSelectionResult.scope,
+        fallbackReason: testSelectionResult.fallbackReason,
+        selected: testSelectionResult.selected,
+        total: testSelectionResult.total,
+        selectorMs: testSelectionResult.selectorMs
+      };
+      const started = Date.now();
+      const proc = runPromoteGateCommand(sourceRoot, testSelectionResult.command);
+      const durationMs = Date.now() - started;
+      if (proc.status !== 0) {
+        facts.gates.test = { status: 'failed', exitCode: proc.status || 1, durationMs, error: String(proc.stderr || proc.stdout || '').trim(), ...manifest };
+        const detail = String(proc.stderr || proc.stdout || '').trim().split(/\r?\n/).slice(-3).join(' ');
+        throw promoteEvalError(`verification gate "test" failed on the merged feature branch (gate test): ${detail || 'command exited non-zero'}`, facts);
+      }
+      facts.gates.test = { status: 'passed', exitCode: 0, durationMs, ...manifest };
     }
   };
 
@@ -729,6 +829,7 @@ function evaluatePromotedResult(ctx) {
   const verdictFileAbs = path.join(evalDir, 'promote-judge.verdict.json');
   const verdictTipFileAbs = path.join(evalDir, 'promote-judge.verdict-tip.txt');
   const diffFileAbs = path.join(evalDir, 'promote-judge.diff.txt');
+  const uncappedDiffFileAbs = path.join(evalDir, 'promote-judge-uncapped.diff.txt');
   const criteriaFileAbs = path.join(evalDir, 'promote-judge.criteria.txt');
   let verdictBoundTip = null;
   const readVerdictBoundTip = () => {
@@ -756,11 +857,36 @@ function evaluatePromotedResult(ctx) {
       acs,
       diff: judgeDiff,
       criticity: judgeConfig.criticity,
-      judge: judgeConfig
+      judge: judgeConfig,
+      config,
+      llmConfig: config && config.llmConfig,
+      model: judgeConfig.model,
+      effort: judgeConfig.effort,
+      requestedEffort: judgeConfig.requestedEffort,
+      effectiveEffort: judgeConfig.effectiveEffort,
+      provider: judgeConfig.provider,
+      diffFileName: 'promote-judge.diff.txt',
+      uncappedDiffFileName: 'promote-judge-uncapped.diff.txt',
+      uncappedDiffBaseLabel: 'prePromoteTip',
+      uncappedDiffEmission: 'in the promote-eval directory'
     });
     fs.writeFileSync(promptFileAbs, judgeBundle.prompt, 'utf8');
     fs.writeFileSync(diffFileAbs, judgeDiff.text || '', 'utf8');
     fs.writeFileSync(criteriaFileAbs, judgeBundle.criteriaText, 'utf8');
+    // Spec 00119: the truncated prompt promises split-judge completion from
+    // an uncapped diff beside the capped one. Emit that artifact from
+    // prePromoteTip (the same base collectDiff used) so the host can carve
+    // subsets and mechanically merge a verdict instead of failing every
+    // tail criterion on invisibility; a non-truncated iteration deletes
+    // any stale artifact and advertises none (Step 5 parity).
+    let uncappedDiffPath = null;
+    if (judgeBundle.diffTruncated && typeof scoreEvaluator.collectUncappedDiff === 'function') {
+      const uncappedDiff = scoreEvaluator.collectUncappedDiff(sourceRoot, ctx.prePromoteTip);
+      fs.writeFileSync(uncappedDiffFileAbs, uncappedDiff.text || '', 'utf8');
+      uncappedDiffPath = normalizePath(uncappedDiffFileAbs);
+    } else {
+      try { fs.rmSync(uncappedDiffFileAbs, { force: true }); } catch (e) {}
+    }
 
     let verdict = null;
     if (judgeConfig.judgeMode === 'command') {
@@ -823,6 +949,7 @@ function evaluatePromotedResult(ctx) {
           ...judgeEnvelope,
           promptFile: normalizePath(promptFileAbs),
           verdictFile: normalizePath(verdictFileAbs),
+          ...(uncappedDiffPath ? { judgeUncappedDiffPath: uncappedDiffPath } : {}),
           submitCommand: `node skills/sdw-run/scripts/sdw_run.cjs sandbox promote --run-id ${runId}`
         };
         fs.writeFileSync(path.join(evalDir, 'promote-judge.envelope.json'), JSON.stringify(promoteJudgeEnvelope, null, 2) + '\n', 'utf8');
@@ -830,7 +957,7 @@ function evaluatePromotedResult(ctx) {
       // Bind the pending evaluation to the tip it was dispatched for: a tip
       // move before the verdict lands makes that verdict stale on resume.
       bindVerdictTip(tipBeforeJudge);
-      facts.judge = { status: 'awaiting_judgment', verdictFile: normalizePath(verdictFileAbs), envelope: 'promote-judge.envelope.json' };
+      facts.judge = { status: 'awaiting_judgment', verdictFile: normalizePath(verdictFileAbs), envelope: 'promote-judge.envelope.json', ...(uncappedDiffPath ? { judgeUncappedDiffPath: uncappedDiffPath } : {}) };
       throw promoteEvalError(`promotion paused pending a ${judgeConfig.judgeMode || 'subagent'} judge verdict for the merged feature-branch result; write the verdict JSON to ${normalizePath(verdictFileAbs)} and re-run sandbox promote --run-id ${runId}`, facts, 5);
     }
 
@@ -842,8 +969,9 @@ function evaluatePromotedResult(ctx) {
       acs,
       minScore: threshold,
       touchedFiles: judgeDiff.files,
-      judge: { ...judgeConfig, mode: judgeConfig.judgeMode || judgeConfig.mode }
+      judge: { ...judgeConfig, mode: judgeConfig.judgeMode || judgeConfig.mode, diffBytes: judgeBundle.diffBytes, diffTruncated: judgeBundle.diffTruncated }
     });
+    if (uncappedDiffPath) scoreReport.judgeUncappedDiffPath = uncappedDiffPath;
     facts.score = scoreReport.score;
     facts.judge = scoreReport;
     if (!scoreReport.passed) {
@@ -889,7 +1017,14 @@ function evaluatePromotedResult(ctx) {
           diff: judgeDiff,
           touchedFiles: judgeDiff.files,
           acs,
-          iteration: attempt + 1
+          iteration: attempt + 1,
+          config,
+          llmConfig: config && config.llmConfig,
+          reviewConfig,
+          model: reviewConfig.model,
+          effort: reviewConfig.effort,
+          requestedEffort: reviewConfig.requestedEffort,
+          effectiveEffort: reviewConfig.effectiveEffort
         });
         fs.writeFileSync(reviewPromptFile, reviewPrompt, 'utf8');
       } catch (e) {}
@@ -958,11 +1093,40 @@ function promoteSandbox(sourceRootInput, runIdInput, sandboxDir, options = {}) {
   if (!metadata) throw new Error(`Unknown sandbox run id "${runId}".`);
 
   const cloneRoot = clonePathFromMetadata(sourceRoot, metadata);
-  if (metadata.status === 'cleaned' || !fs.existsSync(cloneRoot) || !fs.existsSync(path.join(cloneRoot, '.git'))) {
-    throw new Error(`Unknown sandbox run id "${runId}": sandbox clone is missing or cleaned (not found at ${normalizePath(cloneRoot)}).`);
-  }
   if (metadata.sourceRoot && normalizePath(path.resolve(metadata.sourceRoot)) !== normalizePath(sourceRoot)) {
     refuse(`sandbox metadata source root "${normalizePath(metadata.sourceRoot)}" does not match the real workspace "${normalizePath(sourceRoot)}".`);
+  }
+
+  // A ship-ready run stays already promoted even after its clone was cleaned
+  // (confirmed removal in the same multi-promote, or a later repeat
+  // invocation): the promotion is recorded in metadata, so a duplicate
+  // reports it and the sequence continues instead of hitting the
+  // cleaned/missing-clone refusal below. Cleaned runs that never reached
+  // ship-ready still refuse there.
+  if (metadata.promoteStatus === 'ship-ready') {
+    const existingBranch = metadata.promotedFeatureBranch || (metadata.promotion && metadata.promotion.featureBranch) || '-';
+    const existingTip = metadata.promotedCommit || metadata.postMergeTip || metadata.promoteCommit || (metadata.promotion && (metadata.promotion.postMergeTip || metadata.promotion.promotedCommit)) || '-';
+    const clonePresent = metadata.status !== 'cleaned' && fs.existsSync(cloneRoot);
+    const message = clonePresent
+      ? `[sandbox] Promotion already ship-ready for run "${runId}" on feature branch "${existingBranch}" (promoted commit ${existingTip}). No second merge was performed. Clone kept at ${normalizePath(cloneRoot)}. Proposed cleanup: node skills/sdw-run/scripts/sdw_run.cjs sandbox clean --run-id ${runId}`
+      : `[sandbox] Promotion already ship-ready for run "${runId}" on feature branch "${existingBranch}" (promoted commit ${existingTip}). No second merge was performed. Clone not present at ${normalizePath(cloneRoot)}.`;
+    return {
+      alreadyPromoted: true,
+      status: 'ship-ready',
+      promoteStatus: 'ship-ready',
+      runId,
+      featureBranch: existingBranch,
+      promotedFeatureBranch: existingBranch,
+      promotedCommit: existingTip,
+      prePromoteTip: metadata.prePromoteTip || (metadata.promotion && metadata.promotion.prePromoteTip) || null,
+      message,
+      plan: message,
+      cloneRoot: normalizePath(cloneRoot),
+      fenceRoot: normalizePath(cloneRoot)
+    };
+  }
+  if (metadata.status === 'cleaned' || !fs.existsSync(cloneRoot) || !fs.existsSync(path.join(cloneRoot, '.git'))) {
+    throw new Error(`Unknown sandbox run id "${runId}": sandbox clone is missing or cleaned (not found at ${normalizePath(cloneRoot)}).`);
   }
 
   const sandboxRunDir = path.dirname(cloneRoot);
@@ -982,26 +1146,6 @@ function promoteSandbox(sourceRootInput, runIdInput, sandboxDir, options = {}) {
       fs.writeFileSync(path.join(sandboxRunDir, 'report.md'), report, 'utf8');
     } catch (e) {}
   };
-
-  if (metadata.status === 'promoted' && metadata.promoteStatus === 'ship-ready') {
-    const existingBranch = metadata.promotedFeatureBranch || '-';
-    const existingTip = metadata.promotedCommit || metadata.postMergeTip || metadata.promoteCommit || '-';
-    const message = `[sandbox] Promotion already ship-ready for run "${runId}" on feature branch "${existingBranch}" (promoted commit ${existingTip}). No second merge was performed. Clone kept at ${normalizePath(cloneRoot)}. Proposed cleanup: node skills/sdw-run/scripts/sdw_run.cjs sandbox clean --run-id ${runId}`;
-    return {
-      alreadyPromoted: true,
-      status: 'ship-ready',
-      promoteStatus: 'ship-ready',
-      runId,
-      featureBranch: existingBranch,
-      promotedFeatureBranch: existingBranch,
-      promotedCommit: existingTip,
-      prePromoteTip: metadata.prePromoteTip || null,
-      message,
-      plan: message,
-      cloneRoot: normalizePath(cloneRoot),
-      fenceRoot: normalizePath(cloneRoot)
-    };
-  }
 
   const state = readRunState(cloneRoot, runId);
   if (!state) refuse('sandbox run state is missing in the clone (Step 4 incomplete, no run state found).');
@@ -1033,7 +1177,7 @@ function promoteSandbox(sourceRootInput, runIdInput, sandboxDir, options = {}) {
   }
 
   const config = loadPromoteConfig(sourceRoot, options);
-  const threshold = firstFiniteNumber(state.scoreThreshold, config.scoreMin, 8);
+  const threshold = firstFiniteNumber(state.scoreThreshold, config.scoreMin, 9);
   const score = firstFiniteNumber(
     state.score,
     state.steps && state.steps[5] && state.steps[5].score,
@@ -1145,7 +1289,11 @@ function promoteSandbox(sourceRootInput, runIdInput, sandboxDir, options = {}) {
   // Mirror Step 4 gate resolution: requiredBuild/runAllTests fall back to the
   // default npm commands when no explicit command is configured.
   const reqBuild = Boolean((config && config.requiredBuild) || (typeof verification.buildCommand === 'string' && verification.buildCommand.trim()));
-  const reqTests = Boolean((config && config.runAllTests) || (typeof verification.testCommand === 'string' && verification.testCommand.trim()));
+  // Spec 00153 AC4: the dry-run plan must not plan a test gate while testing
+  // is disabled, mirroring the skipped promote gate above. Absence is not
+  // disabling (see isTestingExplicitlyDisabled): only explicit false skips.
+  const testingDisabled = isTestingExplicitlyDisabled(config);
+  const reqTests = !testingDisabled && Boolean((config && config.runAllTests) || (typeof verification.testCommand === 'string' && verification.testCommand.trim()));
   const plannedGates = [];
   if (reqBuild) plannedGates.push(`build: ${(typeof verification.buildCommand === 'string' && verification.buildCommand.trim()) || 'npm run build'}`);
   if (reqTests) plannedGates.push(`test: ${(typeof verification.testCommand === 'string' && verification.testCommand.trim()) || 'npm test'}`);
@@ -1289,7 +1437,7 @@ function promoteSandbox(sourceRootInput, runIdInput, sandboxDir, options = {}) {
     const resumeTip = tryGit(sourceRoot, ['rev-parse', 'HEAD']) || promotedCommitValue;
     const { evalFacts, finalTip } = finishEvaluation({
       sourceRoot, cloneRoot, runId, slug, config, threshold, featureBranch,
-      prePromoteTip: pendingPrePromoteTip, promotedCommit: resumeTip, sandboxTip
+      prePromoteTip: pendingPrePromoteTip, promotedCommit: resumeTip, sandboxTip, state
     });
     const resumeMessage = `[sandbox] Resumed pending promotion for run "${runId}": promotion ship-ready on feature branch "${featureBranch}" (pre-merge ${pendingPrePromoteTip}, post-merge ${finalTip}, sandbox ${sandboxTip}, score ${evalFacts.score}). No second merge was performed. Clone kept at ${normalizePath(cloneRoot)}. Proposed cleanup: node skills/sdw-run/scripts/sdw_run.cjs sandbox clean --run-id ${runId}`;
     return {
@@ -1372,7 +1520,7 @@ function promoteSandbox(sourceRootInput, runIdInput, sandboxDir, options = {}) {
 
     const { evalFacts, finalTip } = finishEvaluation({
       sourceRoot, cloneRoot, runId, slug, config, threshold, featureBranch,
-      prePromoteTip: prePromoteTipValue, promotedCommit: promotedCommitValue, sandboxTip
+      prePromoteTip: prePromoteTipValue, promotedCommit: promotedCommitValue, sandboxTip, state
     });
     const successMessage = `[sandbox] Promotion ship-ready for run "${runId}" on feature branch "${featureBranch}" (pre-merge ${prePromoteTipValue}, post-merge ${finalTip}, sandbox ${sandboxTip}, score ${evalFacts.score}). Clone kept at ${normalizePath(cloneRoot)}. Proposed cleanup: node skills/sdw-run/scripts/sdw_run.cjs sandbox clean --run-id ${runId}`;
     return {

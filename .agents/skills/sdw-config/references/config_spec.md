@@ -56,7 +56,7 @@ The configuration file `.sdw/config.json` conforms to `config.schema.json`:
       "description": "Minimum conformance score (0-10) required before creating delivery commits.",
       "minimum": 0,
       "maximum": 10,
-      "default": 8
+      "default": 9
     },
     "retro": {
       "type": "object",
@@ -84,6 +84,14 @@ The configuration file `.sdw/config.json` conforms to `config.schema.json`:
           },
           "default": [],
           "description": "Explicit transcript files the retrospective scans line by line for sdw-run command signatures. Supports the {projectRoot} token; project-relative paths stay inside the project root. Empty by default: transcripts are never discovered."
+        },
+        "events": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [],
+          "description": "Explicit sdw-monitor captured error-event .ndjson files the retrospective ingests and groups by skill, category, step, runId, and count. Supports the {projectRoot} token; project-relative paths stay inside the project root. Empty by default: event logs are never auto-discovered."
         }
       },
       "additionalProperties": false
@@ -164,6 +172,35 @@ The configuration file `.sdw/config.json` conforms to `config.schema.json`:
       "description": "Enable per-task isolated git worktrees for dispatched subagents under .sdw/worktrees/{runId}/.",
       "default": false
     },
+    "enableParallelDAG": {
+      "type": "boolean",
+      "description": "Enable parallel DAG dispatch of co-dispatchable tasks in a wave. When absent or false, Step 4 dispatches one task at a time with execMode sequential.",
+      "default": false
+    },
+    "parallelDagMinAcs": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Minimum acceptance-criteria count for parallel DAG planning. Below this threshold the planner skips parallel calculation and plans sequentially with reason small-work. Absent resolves to 6.",
+      "default": 6
+    },
+    "turboBatch": {
+      "type": "string",
+      "enum": ["auto", "on", "off"],
+      "description": "sdw-batch turbo selection (spec 00142): auto runs small items on the sdw-run turbo short path, on forces turbo for every item, off (default when absent) keeps every item on the full path. A batch --turbo switch overrides this value for that batch.",
+      "default": "off"
+    },
+    "turboGuardrailMaxAcs": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Turbo size guardrail: maximum acceptance criteria for the sdw-run turbo short path, enforced by batch auto selection (sdw-batch) and the unforced single-run --turbo refusal (sdw-run). Absent or null resolves to 15; 0 is allowed and means no positive-AC specification fits.",
+      "default": 15
+    },
+    "turboGuardrailMaxTargetFiles": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Turbo size guardrail: maximum resolved target files for the sdw-run turbo short path, enforced by batch auto selection (sdw-batch) and the unforced single-run --turbo refusal (sdw-run). Absent or null resolves to 6; 0 is allowed and means no specification with a target file fits.",
+      "default": 6
+    },
     "useFeatureBranches": {
       "type": "boolean",
       "description": "Automatically create and activate an isolated feature branch derived from specification slug.",
@@ -218,6 +255,31 @@ The configuration file `.sdw/config.json` conforms to `config.schema.json`:
       "default": "none",
       "description": "Configured SCM provider for issues, work items, and pull requests. Allowed: none, ado, github."
     },
+    "dag": {
+      "type": "object",
+      "description": "DAG decomposition thresholds for sdw-run Step 3 (spec 00162): maximum execution units for a complex specification and the maximum acceptance criteria and production files chunked into each unit. Absent keys resolve to the defaults (5 / 5 / 3).",
+      "properties": {
+        "maxUnits": {
+          "type": "integer",
+          "minimum": 1,
+          "default": 5,
+          "description": "Maximum number of execution units a complex specification may decompose into before sdw-run refuses with split-required (default 5, the historical cap)."
+        },
+        "maxAcsPerUnit": {
+          "type": "integer",
+          "minimum": 1,
+          "default": 5,
+          "description": "Maximum acceptance criteria chunked into one complex execution unit (default 5)."
+        },
+        "maxFilesPerUnit": {
+          "type": "integer",
+          "minimum": 1,
+          "default": 3,
+          "description": "Maximum production files chunked into one complex execution unit (default 3)."
+        }
+      },
+      "additionalProperties": false
+    },
     "requiredBuild": {
       "type": "boolean",
       "description": "Enforce successful build verification in Step 8 before creating delivery commit or PR.",
@@ -225,7 +287,7 @@ The configuration file `.sdw/config.json` conforms to `config.schema.json`:
     },
     "runAllTests": {
       "type": "boolean",
-      "description": "Enforce passing all test suites in Step 8 before creating delivery commit or PR.",
+      "description": "Master switch for test gates. When true, test gates run: during-run gates use verification.testScope (affected selection when configured), and the Step 8 ship gate always runs the full suite once.",
       "default": false
     },
     "prePrCommand": {
@@ -249,6 +311,22 @@ The configuration file `.sdw/config.json` conforms to `config.schema.json`:
       "description": "Maximum concurrent-push adaptation budget for post-PR review convergence before draining rounds.",
       "default": 3
     },
+    "activeProfile": {
+      "type": "string",
+      "description": "Name of the active LLM configuration profile under \"profiles\". Defaults to \"default\" (all roles inherit the host model via \"current\").",
+      "default": "default"
+    },
+    "profiles": {
+      "type": "object",
+      "description": "Named per-role LLM configuration profiles. Built-in presets are \"default\", \"opencode-cheaper\", \"opencode-max\", and \"antigravity\"; custom keys accept any valid 9-role profile object.",
+      "properties": {
+        "default": { "type": "object", "description": "All 9 roles inherit the host model (\"current\")." },
+        "opencode-cheaper": { "type": "object", "description": "OpenCode preset using opencode-go/beam-contributor and opencode-go/subq-savant-1.4." },
+        "opencode-max": { "type": "object", "description": "OpenCode preset using opencode-go/muse-ember-1.1, opencode-go/deepseek-v4.1-flash, opencode-go/hy4-flash, and opencode-go/beam-contributor." },
+        "antigravity": { "type": "object", "description": "Antigravity preset using gemini-helium-* and gemini-4-hydrogen-low." }
+      },
+      "additionalProperties": { "type": "object" }
+    },
     "memory": {
       "type": "object",
       "description": "Product memory backend selection for sdw-memory (central knowledge wrapper). The ws-memo vault is the default integration; local traps file and memory files are fallbacks.",
@@ -271,6 +349,16 @@ The configuration file `.sdw/config.json` conforms to `config.schema.json`:
               "type": "boolean",
               "description": "Search local MEMORY.md and memory/*.md files (read-only).",
               "default": true
+            },
+            "constitution": {
+              "type": "boolean",
+              "description": "Use the Product Constitution current-state bundle as a read-only sdw-memory backend (also requires constitution.enabled).",
+              "default": true
+            },
+            "history": {
+              "type": "boolean",
+              "description": "Use .sdw/state execution-history artifacts as a read-only sdw-memory backend.",
+              "default": true
             }
           },
           "additionalProperties": false
@@ -289,7 +377,7 @@ The configuration file `.sdw/config.json` conforms to `config.schema.json`:
 |:---|:---|:---|:---|
 | `$schema` | `string` | `"./config.schema.json"` | Schema definition reference for editor autocomplete and validation |
 | `specsDir` | `string` | `"{projectRoot}/.sdw/specs"` | Path to specifications directory (supports `{projectRoot}` and `{skillsRoot}`) |
-| `scoreMin` | `integer` | `8` | Minimum acceptable conformance score (range: 0–10) |
+| `scoreMin` | `integer` | `9` | Minimum acceptable conformance score (range: 0–10) |
 | `scoring.judgeCommand` | `string \| null` | `null` | Optional judge command that writes the Step 5 verdict JSON. Supports `{promptFile}`, `{verdictFile}`, `{diffFile}`, `{criteriaFile}`, `{slug}`, `{targetRoot}`. When unset, the current agent model instance judges via `score submit`. Env fallback: `SDW_JUDGE_COMMAND` |
 | `scoring.judgeModel` | `string \| null` | `null` | Judge model identifier passed to the judge command or host agent |
 | `scoring.judgeProvider` | `string \| null` | `null` | Judge provider identifier passed to the judge command or host agent |
@@ -299,11 +387,13 @@ The configuration file `.sdw/config.json` conforms to `config.schema.json`:
 | `retro.enabled` | `boolean` | `false` | Run `sdw-retro` automatically when a run reaches `completed` and record the outcome in `state.retro` (status, report paths, error). When `false` or absent, sdw-run prints the advisory retro command only. This repository enables it. |
 | `retro.followUp` | `string` | `"queue"` | `sdw-batch` policy for a completed item's retrospective candidates: `queue` creates one draft specification per `critical`/`high` candidate and appends it after the remaining queue items; `record` writes `.sdw/state/batch-{batchId}.followups.md` and creates no specification; `none` reads no report. Follow-up items record `followUpDepth: 1`; their candidates are summarized but never queued. |
 | `retro.transcripts` | `string[]` | `[]` | Explicit transcript files the retrospective scans line by line for `sdw-run run` and `resume` signatures; each is listed under report inputs with its line count. Supports `{projectRoot}`; empty by default, so transcripts are never discovered. A missing path produces a `transcript_unreadable` signal and the retro still exits `0`. |
+| `retro.events` | `string[]` | `[]` | Explicit `sdw-monitor` captured error-event `.ndjson` files the retrospective ingests and groups by `skill`, `category`, `step`, `runId`, and `count`, citing capture path and line numbers only. Supports `{projectRoot}`; empty by default, so event logs are never auto-discovered. Missing or malformed entries emit warning signals and the retro still exits `0`. |
 | `implementation.mode` | `string` | `"subagent"` | Step 4 mode: `subagent` (sequential host-dispatched workers) or `command` (automated subprocess per task). `handoff` was replaced by `subagent` |
 | `implementation.command` | `string \| null` | `null` | Required when `implementation.mode` is `command`; supports `{taskId}`, `{promptFile}`, `{evidenceFile}`, `{workingDir}`, `{targetRoot}`, `{slug}` |
 | `implementation.timeoutMs` | `integer` | `1800000` | Per-task execution timeout for `command` mode |
 | `scmCodeReviewEnabled` | `boolean` | `false` | Whether remote PR comment polling and automated fix resolution loop is active |
 | `pushDelivery` | `boolean` | `false` | Whether to automatically push delivery commits to remote origin |
+| `autoCleanUpFeatureBranchesAfterMergedPR` | `boolean` | `false` | When `true`, delete the PR head feature branch (remote and local) after the PR is observed `MERGED` and the post-merge branch sync succeeded. Protected branches (`develop`, `main`, `master`, `staging`, configured work/integration branches, `release/*`, `hotfix/*`) are never deleted |
 | `changelogEnabled` | `boolean` | `true` | Enable appending delivery records to the project changelog; `false` skips the append with exit `0` and writes nothing |
 | `changelogFile` | `string` | `"{projectRoot}/CHANGELOG.md"` | Changelog path; supports `{projectRoot}` and must resolve inside the project root |
 | `constitution.enabled` | `boolean` | `false` | Master toggle for the optional Product Constitution (`sdw-project`). When `false` or absent, `sdw-project update`/`bootstrap`/`check` and the delivery hook exit `0` writing nothing |
@@ -311,12 +401,22 @@ The configuration file `.sdw/config.json` conforms to `config.schema.json`:
 | `constitution.areasDir` | `string` | `"{fileDir}/constitution"` | Directory of `area-<slug>.md` subfiles; supports `{projectRoot}`, `{specsDir}` and `{fileDir}` (the router file directory) and must resolve inside the project root. Absent derives from the router file directory |
 | `constitution.splitLines` | `integer` | `300` | Router line count above which full area content moves to area subfiles, keeping only summaries and links in the router |
 | `stateDir` | `string` | `"{projectRoot}/.sdw/state"` | Path to isolated execution run state directory (supports `{projectRoot}` and `{skillsRoot}`) |
+| `includeStateArtifacts` | `boolean` | `false` | When `true`, `sdw-ship-pr` reads the key from config itself (no orchestrator flag) and, after pull request creation/reuse and before review convergence, saves the active delivery's state artifacts under the resolved `stateDir` in a dedicated complement commit on the delivery pull request (or a local-only commit on the feature branch when there is no pull request), force-adding gitignored files without editing `.gitignore`; the commit is a snapshot at complement time, failures record `artifactCommit.ok: false` without changing the delivery result, and SDW-owned code-review, judge, and fixer diffs plus the generated pull request body mark the resolved `stateDir` out of review scope in both modes (consumer CI must point its exclude pattern at the configured `stateDir`, default `.sdw/state/**`); intermediate implementation commits stay state-free in both modes, and sandbox (`.sdw/sandbox/**`) and worktree (`.sdw/worktrees/**`) paths stay always excluded. When `false` or absent (default), state artifacts are excluded from delivery commits, ship dirty commits, and pull request branches, even when listed in an approved dirty-file list or run files, and are reported as excluded. A non-boolean value is rejected naming `includeStateArtifacts` |
 | `sandboxDir` | `string` | `"{projectRoot}/.sdw/sandbox"` | Root directory for `sdw-run --sandbox` clones; each run creates `{sandboxDir}/{runId}/repo`. Supports `{projectRoot}`, `{skillsRoot}`, and `{temp}` (OS temp directory). A custom value must resolve **outside** the project root; only the default may live inside it |
 | `skillsRoot` | `string` | — | Path to the active skills directory (supports `{projectRoot}` and `{skillsRoot}`) |
-| `availableModels` | `string[]` | `[]` | Canonical model IDs used as the catalog for `sdw-config check` when `--models` is absent. Entries match `llmConfig` roles and the ID-valued legacy keys exactly; `harness.subagent.defaultModel` stays a shape-only tier alias |
+| `availableModels` | `string[]` | `[]` | Canonical model IDs used as the catalog for `sdw-config check` when `--models` is absent. Entries match `llmConfig` roles, the active profile, and the ID-valued legacy keys exactly; `harness.subagent.defaultModel` stays a shape-only tier alias |
+| `activeProfile` | `string` | `"default"` | Name of the active LLM profile under `profiles`. Must be a non-empty string present in `profiles`; changing it switches all 9 roles on the next dispatch |
+| `profiles` | `object` | built-in presets | Named 9-role LLM profiles (`default`, `opencode-cheaper`, `opencode-max`, `antigravity`, plus custom keys such as `opencode-power`). Schema validation checks every profile; catalog checks apply only to `profiles[activeProfile]` plus explicit non-`"current"` `llmConfig` overrides. There is no `opencode` builtin, so `activeProfile: "opencode"` fails validation naming the unknown profile unless a consumer-defined `profiles.opencode` key exists (a custom key remains user data). Compatibility validation (`llm_profile_harness` check) resolves each effective role model (explicit `llmConfig` overrides win) and fails when it cannot run on the detected or configured harness, naming profile, role, model, and harness; `opencode`/`opencode-*` profiles require the `opencode` harness and `antigravity` requires `antigravity` (for those profiles, `opencode-go/*` models are incompatible with `antigravity` and slashless `gemini-*` models are incompatible with `opencode`); the `default` profile and unknown custom profiles are never guessed at. A `generic` or undetected harness, a `current` model, and an explicit compatible override never block. The check is read-only: it never mutates `profiles`, overrides, or `activeProfile`; setting `activeProfile` to the matching harness profile passes |
+| `llmConfig.<role>.effort` | `string` | — | Per-role reasoning effort for every `llmConfig` role (`orch`, `implement`, `test`, `judge`, `reviewer`, `fixer`, `ship`, `retro`, `refine`): `low`, `medium`, `high`, `xhigh`, `max`, or `default`; carried into dispatch envelopes unless `harness.effortVariants` says the resolved model cannot honor it (then clamped and reported as a deviation). `harness.subagent.defaultEffort` accepts the same effort set |
+| `harness.effortVariants` | `object` | `{}` | Map of canonical model ID to the non-empty unique array of effort values the model or harness supports (`low`, `medium`, `high`, `xhigh`, `max`, `default`). When a requested effort other than `default` is absent, dispatch clamps to the highest supported effort ranked below it (`low` < `medium` < `high` < `xhigh` < `max`), or the lowest listed when none is below. `default` is never clamped; unknown models, absent maps, and empty lists leave the effort unchanged. Prompts render the effective effort and the deviation line when requested and effective differ |
 | `autoResolveGaps` | `boolean` | `true` | Whether to auto-apply recommended grilling defaults when non-interactive |
 | `securityChecksEnabled` | `boolean` | `false` | Enable pre-commit secrets and credentials leak scanning |
 | `useWorktrees` | `boolean` | `false` | Enable per-task isolated git worktrees for dispatched subagents under `.sdw/worktrees/{runId}/` |
+| `enableParallelDAG` | `boolean` | `false` | Enable parallel DAG dispatch of co-dispatchable tasks in a wave; absent or `false` keeps one-at-a-time sequential dispatch |
+| `parallelDagMinAcs` | `integer` (non-negative) | `6` | Minimum acceptance-criteria count for parallel DAG planning; below it the planner skips parallel calculation and plans sequentially with reason `small-work`, absent resolves to 6, `0` disables the small-work gate |
+| `turboBatch` | `string` (`auto` \| `on` \| `off`) | `"off"` | sdw-batch turbo selection (spec 00142): `auto` runs small items (within the `turboGuardrailMaxAcs` / `turboGuardrailMaxTargetFiles` limits, default 15 ACs and 6 declared target files, counted from acceptance-criterion targets, Exact-file declarations, ordered-step deliverables, and declared new files) on the sdw-run turbo short path, `on` forces turbo for every item, `off` (and an absent key) keeps every item on the full path; a batch `--turbo` switch overrides this value |
+| `turboGuardrailMaxAcs` | `integer` (non-negative) | `15` | Turbo size guardrail AC limit, enforced by batch `auto` selection and unforced single-run `--turbo`; absent or `null` resolves to 15, `0` allows no positive-AC spec |
+| `turboGuardrailMaxTargetFiles` | `integer` (non-negative) | `6` | Turbo size guardrail target-file limit, enforced by batch `auto` selection and unforced single-run `--turbo`; absent or `null` resolves to 6, `0` allows no spec with a target file |
 | `useFeatureBranches` | `boolean` | `false` | Automatically create and activate an isolated feature branch derived from specification slug |
 | `branching.strategy` | `string` | `"trunk"` | Branch preset: `trunk`, `github`, `develop`, `gitflow`, or `gitlab` (see §2.4) |
 | `branching.featurePrefix` | `string` | `"feature/"` | Prefix for the feature branch name: `{branching.featurePrefix}{specSlug}` |
@@ -329,8 +429,13 @@ The configuration file `.sdw/config.json` conforms to `config.schema.json`:
 | `requiredBuild` | `boolean` | `false` | Enforce successful build verification in Step 8 before creating delivery commit or PR |
 | `verification.buildCommand` | `string \| null` | `null` | Command to execute for build verification; the only build command source. `null` keeps the gate disabled until `requiredBuild` or an explicit command is configured |
 | `verification.testCommand` | `string \| null` | `null` | Command to execute for test verification pass; the only test command source. `null` keeps the gate disabled until `runAllTests` or an explicit command is configured |
+| `verification.testScope` | `string` | `"affected"` | Scope of during-run test gates: `"affected"` runs only tests selected for the changed delta, `"full"` runs the whole suite. Absent `verification.testScope` resolves to `"affected"` and the resolution is announced at the gate, in `--dry-run` output, and in the run banner; explicit `"full"` reproduces full-suite behavior at every during-run gate. `sdw-run --full-tests` forces full at Step 4 for one run and locks into `state.verification` (a mismatched flag on resume refuses). The Step 8 ship gate always runs the full suite regardless of this setting |
+| `verification.affectedTestCommand` | `string \| null` | `null` | Command for affected-scope during-run test gates; `{files}` is replaced with the quotePath-quoted selected test files. Required when `runAllTests` is true, testing features are on, and `testScope` resolves to `"affected"` |
 | `verification.timeoutMs` | `integer` | `600000` | Execution timeout for both verification gates |
-| `runAllTests` | `boolean` | `false` | Enforce passing all test suites in Step 8 before creating delivery commit or PR |
+| `dag.maxUnits` | `integer` | `5` | Maximum execution units a complex specification may decompose into in sdw-run Step 3 before it refuses with a split proposal (minimum 1; validation names the offending key, e.g. `dag.maxUnits`). Resolved thresholds are snapshotted into `state.dag` at run creation; resume reuses the snapshot, a mid-run config edit applies to the next run, and legacy states without `state.dag` (like configs without `dag`) read the 5 / 5 / 3 defaults |
+| `dag.maxAcsPerUnit` | `integer` | `5` | Maximum acceptance criteria chunked into one complex execution unit in sdw-run Step 3 (minimum 1; validation names the offending key, e.g. `dag.maxAcsPerUnit`) |
+| `dag.maxFilesPerUnit` | `integer` | `3` | Maximum production files chunked into one complex execution unit in sdw-run Step 3 (minimum 1; validation names the offending key, e.g. `dag.maxFilesPerUnit`) |
+| `runAllTests` | `boolean` | `false` | Master switch for test gates. When true, test gates run: during-run gates use `verification.testScope` (affected selection when configured), and the Step 8 ship gate always runs the full suite once |
 | `prePrCommand` | `string` | `""` | Optional project-specific shell command to execute before PR preparation |
 | `prePrInstructions` | `string` | `""` | Optional project-specific instructions or checklist for agents to verify prior to PR |
 | `reviewFixCommand` | `string` | `""` | Optional command that applies review-thread fixes. When unset, sdw-ship-pr never resolves active threads automatically |
@@ -338,6 +443,8 @@ The configuration file `.sdw/config.json` conforms to `config.schema.json`:
 | `memory.backends.wsMemo` | `boolean` | `true` | Use the ws-memo vault (memo CLI) as the default sdw-memory knowledge store |
 | `memory.backends.traps` | `boolean` | `true` | Use the local .sdw/memory/traps.md table backend |
 | `memory.backends.files` | `boolean` | `true` | Search local MEMORY.md and memory/*.md files (read-only) |
+| `memory.backends.constitution` | `boolean` | `true` | Use the Product Constitution current-state bundle as a read-only sdw-memory backend (also requires constitution.enabled) |
+| `memory.backends.history` | `boolean` | `true` | Use .sdw/state execution-history artifacts as a read-only sdw-memory backend |
 
 ### 2.2 Supported Path Tokens
 
@@ -352,9 +459,10 @@ The configuration file `.sdw/config.json` conforms to `config.schema.json`:
 {
   "$schema": "./config.schema.json",
   "specsDir": "{projectRoot}/.sdw/specs",
-  "scoreMin": 8,
+  "scoreMin": 9,
   "scmCodeReviewEnabled": false,
   "pushDelivery": false,
+  "autoCleanUpFeatureBranchesAfterMergedPR": false,
   "changelogEnabled": true,
   "changelogFile": "{projectRoot}/CHANGELOG.md",
   "constitution": {
@@ -364,10 +472,16 @@ The configuration file `.sdw/config.json` conforms to `config.schema.json`:
     "splitLines": 300
   },
   "stateDir": "{projectRoot}/.sdw/state",
+  "includeStateArtifacts": false,
   "sandboxDir": "{projectRoot}/.sdw/sandbox",
   "autoResolveGaps": true,
   "securityChecksEnabled": false,
   "useWorktrees": false,
+  "enableParallelDAG": false,
+  "parallelDagMinAcs": 6,
+  "turboBatch": "off",
+  "turboGuardrailMaxAcs": 15,
+  "turboGuardrailMaxTargetFiles": 6,
   "useFeatureBranches": false,
   "branching": {
     "strategy": "trunk",
@@ -379,10 +493,69 @@ The configuration file `.sdw/config.json` conforms to `config.schema.json`:
     "pushSyncedWorkBranch": false
   },
   "scmProvider": "none",
+  "verification": {
+    "buildCommand": null,
+    "testCommand": null,
+    "testScope": "affected",
+    "affectedTestCommand": null,
+    "timeoutMs": 600000
+  },
+  "dag": {
+    "maxUnits": 5,
+    "maxAcsPerUnit": 5,
+    "maxFilesPerUnit": 3
+  },
   "requiredBuild": false,
   "runAllTests": false,
   "reviewFixCommand": "",
-  "maxPreemptions": 3
+  "maxPreemptions": 3,
+  "activeProfile": "default",
+  "profiles": {
+    "default": {
+      "orch": "current",
+      "implement": "current",
+      "test": "current",
+      "judge": "current",
+      "reviewer": "current",
+      "fixer": "current",
+      "ship": "current",
+      "retro": "current",
+      "refine": "current"
+    },
+    "opencode-cheaper": {
+      "orch": { "model": "current" },
+      "implement": { "model": "opencode-go/beam-contributor", "effort": "high" },
+      "test": { "model": "opencode-go/beam-contributor", "effort": "high" },
+      "judge": { "model": "opencode-go/subq-savant-1.4", "effort": "high" },
+      "reviewer": { "model": "opencode-go/beam-contributor", "effort": "high" },
+      "fixer": { "model": "opencode-go/beam-contributor", "effort": "high" },
+      "ship": { "model": "opencode-go/beam-contributor", "effort": "high" },
+      "retro": { "model": "opencode-go/beam-contributor", "effort": "high" },
+      "refine": { "model": "opencode-go/subq-savant-1.4", "effort": "default" }
+    },
+    "opencode-max": {
+      "orch": { "model": "current" },
+      "implement": { "model": "opencode-go/muse-ember-1.1", "effort": "max" },
+      "test": { "model": "opencode-go/deepseek-v4.1-flash", "effort": "max" },
+      "judge": { "model": "opencode-go/deepseek-v4.1-flash", "effort": "high" },
+      "reviewer": { "model": "opencode-go/muse-ember-1.1", "effort": "high" },
+      "fixer": { "model": "opencode-go/deepseek-v4.1-flash", "effort": "high" },
+      "ship": { "model": "opencode-go/hy4-flash", "effort": "high" },
+      "retro": { "model": "opencode-go/beam-contributor", "effort": "high" },
+      "refine": { "model": "opencode-go/muse-ember-1.1", "effort": "high" }
+    },
+    "antigravity": {
+      "orch": { "model": "current" },
+      "implement": { "model": "gemini-helium-medium", "effort": "medium" },
+      "test": { "model": "gemini-helium-low", "effort": "low" },
+      "judge": { "model": "gemini-helium-high", "effort": "high" },
+      "reviewer": { "model": "gemini-helium-high", "effort": "high" },
+      "fixer": { "model": "gemini-helium-medium", "effort": "medium" },
+      "ship": { "model": "gemini-4-hydrogen-low", "effort": "low" },
+      "retro": { "model": "gemini-4-hydrogen-low", "effort": "low" },
+      "refine": { "model": "gemini-helium-medium", "effort": "medium" }
+    }
+  }
 }
 ```
 
@@ -448,7 +621,7 @@ Git sequences:
   - `--root <path>`: Explicit project root directory.
   - `--skills-root <path>`: Optional explicit active skills directory override (falls back to `SDW_SKILLS_ROOT`, then `.sdw/config.json` `skillsRoot`, then auto-detection).
   - `--models <path>`: Model catalog file (one ID per line) for canonical model validation; skips the host `opencode models` lookup.
-  - `--json`: Emits `{ "valid": boolean, "root": string, "skillsRoot": string, "skillsMode": string, "checks": [...], "errors": [...] }`.
+  - `--json`: Emits `{ "valid": boolean, "root": string, "skillsRoot": string, "skillsMode": string, "activeProfile": string, "checks": [...], "errors": [...] }`.
 - **Exit Code**: `0` when all checks pass; `1` if any check fails.
 
 ### 3.3 `parse`
@@ -456,7 +629,7 @@ Git sequences:
 - **Flags**:
   - `--root <path>`: Explicit project root directory.
   - `--skills-root <path>`: Optional explicit active skills directory override (precedence: flag, then `SDW_SKILLS_ROOT`, then `.sdw/config.json` `skillsRoot`).
-  - `--json`: Emits pure JSON formatted output including the resolved `projectRoot`, `skillsRoot`, and `skillsMode` (`canonical`, `local`, `global`, or `unknown`).
+  - `--json`: Emits pure JSON formatted output including the resolved `projectRoot`, `skillsRoot`, `skillsMode` (`canonical`, `local`, `global`, or `unknown`), `activeProfile`, `profiles`, and effective merged `llmConfig`.
   - `--key <name>`: Extracts a single resolved configuration key.
 - **Exit Code**: `0` on success; `1` on missing file, invalid JSON, or missing key.
 

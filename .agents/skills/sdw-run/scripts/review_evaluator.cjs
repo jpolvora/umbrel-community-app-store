@@ -3,7 +3,27 @@
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
-const { followUpRootFlag } = require('./harness_adapters.cjs');
+const { followUpRootFlag, resolveEffectiveEffort } = require('./harness_adapters.cjs');
+const { DEFAULT_TEST_PATTERNS, isTestFile } = require('./evidence_validator.cjs');
+const { WORKER_ENVIRONMENT_BLOCK } = require('./worker_environment.cjs');
+const { renderTemplate, resolveDispatchIdentity, prependRoleBrief } = require('./prompt_templates.cjs');
+
+// Spec 00102 (#132): regression test files added by the fixer for a finding
+// fix are omitted from the fixer envelope targetFiles (derived from finding
+// locations only), so the review fix scope fence must permit test files
+// matching the configured test patterns, plus test/** additions, while
+// still rejecting non-test files outside the envelope.
+function resolveFixerTestPatterns(input) {
+  let patterns = null;
+  if (Array.isArray(input)) {
+    patterns = input;
+  } else if (input && typeof input === 'object' && Array.isArray(input.testPatterns)) {
+    patterns = input.testPatterns;
+  }
+  const effective = [...((patterns && patterns.length > 0) ? patterns : DEFAULT_TEST_PATTERNS)];
+  if (!effective.includes('test/**')) effective.push('test/**');
+  return effective;
+}
 
 const DEFAULT_MODE = 'subagent';
 const DEFAULT_MAX_ITERATIONS = 5;
@@ -37,6 +57,24 @@ function sandboxFenceFor(options = {}) {
     });
   } catch (e) {
     return null;
+  }
+}
+
+function pushRepositoryInstructions(lines, instructions) {
+  if (instructions && instructions.trim()) {
+    lines.push('## Repository Instructions (Project Authority)');
+    lines.push(instructions.trim());
+    lines.push('');
+  }
+}
+
+function pushTraps(lines, traps, heading) {
+  if (Array.isArray(traps) && traps.length > 0) {
+    lines.push(heading);
+    traps.forEach(trap => {
+      lines.push(`- **[${trap.slug || 'trap'}]:** ${trap.scenario || ''} -> ${trap.recommendation || trap.rule || ''}`);
+    });
+    lines.push('');
   }
 }
 
@@ -83,12 +121,18 @@ function resolveReviewConfig(config = {}, cliOverrides = {}) {
     // fall through to legacy
   }
 
+  const model = llmModel || normOpt(codeReview.model);
+  const requestedEffort = llmEffort || normOpt(codeReview.effort);
+  const effortResolution = resolveEffectiveEffort(requestedEffort, model, config || {});
+
   return {
     mode,
     maxIterations,
     command: normOpt(codeReview.command),
-    model: llmModel || normOpt(codeReview.model),
-    effort: llmEffort || normOpt(codeReview.effort),
+    model,
+    effort: effortResolution.effectiveEffort,
+    requestedEffort: effortResolution.requestedEffort,
+    effectiveEffort: effortResolution.effectiveEffort,
     llmSource: llmSource || null
   };
 }
@@ -96,20 +140,28 @@ function resolveReviewConfig(config = {}, cliOverrides = {}) {
 /**
  * Resolves directory and file paths for Step 7 code review and local fix loops.
  */
+function normalizeReviewAttempt(attempt) {
+  const parsed = Number(attempt);
+  return Number.isInteger(parsed) && parsed >= 1 ? parsed : 1;
+}
+
 function resolveReviewPaths(options = {}) {
   const { slug, runId, targetRoot, stateDir, iteration = 1 } = options;
+  const attempt = normalizeReviewAttempt(options.attempt);
   const baseDir = stateDir ? path.resolve(targetRoot, stateDir) : path.resolve(targetRoot, '.sdw', 'state');
   const reviewDir = slug && runId
     ? path.join(baseDir, slug, runId)
     : baseDir;
 
-  const promptFile = path.join(reviewDir, `step-7-review-round-${iteration}.prompt.md`);
-  const reportFile = path.join(reviewDir, `step-7-review-round-${iteration}.report.json`);
-  const fixPromptFile = path.join(reviewDir, `step-7-fix-round-${iteration}.prompt.md`);
-  const fixEvidenceFile = path.join(reviewDir, `step-7-fix-round-${iteration}.evidence.json`);
+  const suffix = attempt > 1 ? `-attempt-${attempt}` : '';
+  const promptFile = path.join(reviewDir, `step-7-review-round-${iteration}${suffix}.prompt.md`);
+  const reportFile = path.join(reviewDir, `step-7-review-round-${iteration}${suffix}.report.json`);
+  const fixPromptFile = path.join(reviewDir, `step-7-fix-round-${iteration}${suffix}.prompt.md`);
+  const fixEvidenceFile = path.join(reviewDir, `step-7-fix-round-${iteration}${suffix}.evidence.json`);
 
   return {
     dir: reviewDir,
+    attempt,
     promptFileAbs: promptFile,
     reportFileAbs: reportFile,
     promptFileRel: normalizePath(path.relative(targetRoot, promptFile)),
@@ -124,16 +176,21 @@ function resolveReviewPaths(options = {}) {
 /**
  * Builds the dispatch envelope for the fresh-context reviewer subagent (Spec 00076 AC3-AC5, Spec 00080 AC3).
  * Carries the resolved llmConfig.reviewer model and effort.
+ *
+ * Spec 00184: callers pass llmConfig/config/availableModels from the config as
+ * it read at this round's dispatch start; the loop re-resolves per round rather
+ * than reusing an entry-time object, and a built envelope is never mutated.
  */
 function buildReviewerEnvelope(options = {}) {
   const { slug, runId, targetRoot, stateDir, skillsRoot, reviewConfig = {}, iteration = 1 } = options;
-  const paths = resolveReviewPaths({ slug, runId, targetRoot, stateDir, iteration });
+  const attempt = normalizeReviewAttempt(options.attempt);
+  const paths = resolveReviewPaths({ slug, runId, targetRoot, stateDir, iteration, attempt });
   const resolvedSkillsRoot = skillsRoot || 'skills';
 
   let llmRes = null;
+  const effective = (options.config && typeof options.config === 'object') ? options.config : {};
+  const merged = { ...effective };
   try {
-    const effective = (options.config && typeof options.config === 'object') ? options.config : {};
-    const merged = { ...effective };
     if (options.llmConfig && typeof options.llmConfig === 'object') {
       merged.llmConfig = options.llmConfig;
     }
@@ -152,10 +209,10 @@ function buildReviewerEnvelope(options = {}) {
   );
   const model = hasExplicit && llmRes ? llmRes.model : (reviewConfig.model || (llmRes && llmRes.model) || null);
   const effort = hasExplicit && llmRes ? (llmRes.effort || reviewConfig.effort || null) : (reviewConfig.effort || (llmRes && llmRes.effort) || null);
+  const requestedEffort = reviewConfig.requestedEffort || effort;
 
   // Spec 00080 AC8: unavailable configured model falls back to "current".
   let finalModel = model;
-  let finalEffort = effort;
   try {
     const available = (options && Array.isArray(options.availableModels) && options.availableModels)
       || (options && options.config && Array.isArray(options.config.availableModels) && options.config.availableModels)
@@ -163,9 +220,8 @@ function buildReviewerEnvelope(options = {}) {
     if (available && available.length > 0 && finalModel && finalModel !== 'current' && !available.includes(finalModel)) {
       const llmMod = require('../../sdw-config/scripts/llm_config.cjs');
       if (llmMod && typeof llmMod.applyModelFallback === 'function') {
-        const fb = llmMod.applyModelFallback('reviewer', { model: finalModel, effort: finalEffort, source: null }, available);
+        const fb = llmMod.applyModelFallback('reviewer', { model: finalModel, effort, source: null }, available);
         finalModel = fb.model;
-        finalEffort = fb.effort;
       } else {
         console.warn(
           `[sdw-llm] Fallback: role "reviewer" requested model "${finalModel}" unavailable in active harness; using fallback source "current".`
@@ -176,6 +232,13 @@ function buildReviewerEnvelope(options = {}) {
   } catch (_) {
     // fallback must never fail the run
   }
+  const explicitEffective = (options && options.effectiveEffort !== undefined)
+    ? normOpt(options.effectiveEffort)
+    : ((reviewConfig && reviewConfig.effectiveEffort !== undefined) ? normOpt(reviewConfig.effectiveEffort) : undefined);
+  const effortResolution = resolveEffectiveEffort(requestedEffort, finalModel, merged);
+  const finalEffort = explicitEffective !== undefined
+    ? explicitEffective
+    : effortResolution.effectiveEffort;
 
   const envelope = {
     type: 'review',
@@ -184,8 +247,11 @@ function buildReviewerEnvelope(options = {}) {
     slug,
     runId,
     iteration,
+    attempt,
     model: finalModel,
     effort: finalEffort,
+    requestedEffort: requestedEffort || effortResolution.requestedEffort,
+    effectiveEffort: finalEffort,
     skillsRoot: resolvedSkillsRoot,
     promptFile: paths.promptFileRel,
     reportFile: paths.reportFileRel,
@@ -230,35 +296,17 @@ function buildReviewerPrompt(options = {}) {
   if (fenceOpts) {
     lines.push(fenceOpts.fenceText);
   }
-  lines.push('## Fenced Context & Security Guardrails');
-  lines.push('You are an impartial, fresh-context code reviewer. You have no prior conversation turns or implementation transcript.');
-  lines.push('- **PROHIBITION:** You are strictly forbidden from modifying, creating, or deleting files in the workspace.');
-  lines.push('- **PROHIBITION:** Running `git commit`, `git push`, `git checkout`, or any mutating git commands is strictly prohibited.');
-  lines.push('- You must inspect the code diff and touched files against project standards and acceptance criteria.');
+  lines.push(WORKER_ENVIRONMENT_BLOCK);
+  lines.push('');
+  lines.push(renderTemplate('reviewer-guardrails'));
   lines.push('');
 
-  if (instructions && instructions.trim()) {
-    lines.push('## Repository Instructions (Project Authority)');
-    lines.push(instructions.trim());
-    lines.push('');
-  }
+  pushRepositoryInstructions(lines, instructions);
 
-  lines.push('## Quality Standards & Harness Guardrails (sdw-rules)');
-  lines.push(`Load and apply \`${skillsRoot}/sdw-rules/SKILL.md\` (or \`.agents/skills/sdw-rules/SKILL.md\`) and its anti-patterns reference.`);
-  lines.push('Enforce:');
-  lines.push('1. Architectural simplicity (strict YAGNI, no speculative abstractions, no premature generalizations).');
-  lines.push('2. Surgical scope adherence (only files required for the feature should be touched).');
-  lines.push('3. Implementation soundness, correctness, and edge-case handling.');
-  lines.push('4. Performance efficiency and computational overhead elimination.');
+  lines.push(renderTemplate('reviewer-quality-standards', { SKILLS_ROOT: skillsRoot }));
   lines.push('');
 
-  if (Array.isArray(traps) && traps.length > 0) {
-    lines.push('## Active Project Traps & Invariants (sdw-memory)');
-    traps.forEach(trap => {
-      lines.push(`- **[${trap.slug || 'trap'}]:** ${trap.scenario || ''} -> ${trap.recommendation || trap.rule || ''}`);
-    });
-    lines.push('');
-  }
+  pushTraps(lines, traps, '## Active Project Traps & Invariants (sdw-memory)');
 
   if (Array.isArray(acs) && acs.length > 0) {
     lines.push('## Specification Acceptance Criteria');
@@ -277,37 +325,30 @@ function buildReviewerPrompt(options = {}) {
   lines.push('```');
   lines.push('');
 
-  lines.push('## Defect Aggregation & Reporting Policy');
-  lines.push('Align with `.github/agentic-code-reviewers-prompt.md`:');
-  lines.push('- Aggregate all occurrences of the same underlying defect class into a single finding thread (do not duplicate issues across files).');
-  lines.push('- Maximum 6 findings per review round.');
-  lines.push('- Each finding must provide: primary file:line coordinate, concrete evidence, minimal suggested fix diff, severity, and otherLocations list.');
-  lines.push('- Allowed severities: critical, warning, info ("nitpick" is accepted and normalized to info).');
-  lines.push('- Blocking semantics: critical and warning are blocking; info is non-blocking (informational only).');
+  lines.push(renderTemplate('reviewer-defect-policy'));
   lines.push('');
-  lines.push('## Output Contract');
-  lines.push('Write your review verdict JSON to the designated report file. Output JSON only, no surrounding markdown:');
-  lines.push('```json');
-  lines.push('{');
-  lines.push('  "passed": true,');
-  lines.push('  "blockingCount": 0,');
-  lines.push('  "findings": [');
-  lines.push('    {');
-  lines.push('      "id": "CR-001",');
-  lines.push('      "defectClass": "defect-category-identifier",');
-  lines.push('      "file": "path/to/file.js",');
-  lines.push('      "line": 10,');
-  lines.push('      "evidence": "Concrete description of the failing behavior",');
-  lines.push('      "suggestedFix": "- old\\n+ new",');
-  lines.push('      "otherLocations": ["path/to/sibling.js:25"],');
-  lines.push('      "severity": "critical"');
-  lines.push('    }');
-  lines.push('  ],');
-  lines.push('  "summary": "Summary of findings or clean review approval."');
-  lines.push('}');
-  lines.push('```');
+  lines.push(renderTemplate('reviewer-output-contract'));
 
-  return lines.join('\n');
+  const reviewConfig = (options.reviewConfig && typeof options.reviewConfig === 'object')
+    ? options.reviewConfig
+    : null;
+  const identity = resolveDispatchIdentity('code_reviewer', {
+    config: options.config,
+    llmConfig: options.llmConfig,
+    reviewConfig,
+    model: options.model,
+    effort: options.effort,
+    requestedEffort: options.requestedEffort !== undefined
+      ? options.requestedEffort
+      : (reviewConfig ? reviewConfig.requestedEffort : undefined),
+    effectiveEffort: options.effectiveEffort !== undefined
+      ? options.effectiveEffort
+      : (reviewConfig ? reviewConfig.effectiveEffort : undefined),
+    provider: options.provider,
+    harness: options.harness || options.harnessAdapter,
+    env: options.env
+  });
+  return prependRoleBrief(lines.join('\n'), identity);
 }
 
 /**
@@ -397,17 +438,22 @@ function validateReviewReport(raw) {
 /**
  * Builds the dispatch envelope for the fresh-context fixer subagent (Spec 00076 AC10, AC11, Spec 00080 AC3).
  * Carries the resolved llmConfig.fixer model and effort.
+ *
+ * Spec 00184: the caller supplies llmConfig/availableModels from the config as
+ * it read at this dispatch start, so a mid-session fixer change takes effect at
+ * the next fixer dispatch and the AC4 fallback uses the fresh availableModels.
  */
 function buildFixerEnvelope(options = {}) {
   const { slug, runId, targetRoot, stateDir, iteration = 1, findings = [], skillsRoot } = options;
-  const paths = resolveReviewPaths({ slug, runId, targetRoot, stateDir, iteration });
+  const attempt = normalizeReviewAttempt(options.attempt);
+  const paths = resolveReviewPaths({ slug, runId, targetRoot, stateDir, iteration, attempt });
   const resolvedSkillsRoot = skillsRoot || 'skills';
 
   let model = null;
-  let effort = null;
+  let requestedEffort = null;
+  const effectiveConfig = (options.config && typeof options.config === 'object') ? options.config : {};
+  const merged = { ...effectiveConfig };
   try {
-    const effective = (options.config && typeof options.config === 'object') ? options.config : {};
-    const merged = { ...effective };
     if (options.llmConfig && typeof options.llmConfig === 'object') {
       merged.llmConfig = options.llmConfig;
     }
@@ -417,7 +463,7 @@ function buildFixerEnvelope(options = {}) {
         const res = llmMod.resolveLlmConfig(merged, 'fixer');
         if (res) {
           model = res.model;
-          effort = res.effort;
+          requestedEffort = res.effort;
         }
       }
     }
@@ -433,9 +479,9 @@ function buildFixerEnvelope(options = {}) {
     if (available && available.length > 0 && model && model !== 'current' && !available.includes(model)) {
       const llmMod = require('../../sdw-config/scripts/llm_config.cjs');
       if (llmMod && typeof llmMod.applyModelFallback === 'function') {
-        const fb = llmMod.applyModelFallback('fixer', { model, effort, source: null }, available);
+        const fb = llmMod.applyModelFallback('fixer', { model, effort: requestedEffort, source: null }, available);
         model = fb.model;
-        effort = fb.effort;
+        requestedEffort = fb.effort;
       } else {
         console.warn(
           `[sdw-llm] Fallback: role "fixer" requested model "${model}" unavailable in active harness; using fallback source "current".`
@@ -446,6 +492,8 @@ function buildFixerEnvelope(options = {}) {
   } catch (_) {
     // fallback must never fail the run
   }
+  const effortResolution = resolveEffectiveEffort(requestedEffort, model, merged);
+  const effort = effortResolution.effectiveEffort;
 
   // Derive target files from findings primary files and otherLocations
   const targetFilesSet = new Set();
@@ -466,9 +514,12 @@ function buildFixerEnvelope(options = {}) {
     slug,
     runId,
     iteration,
+    attempt,
     targetFiles,
     model,
     effort,
+    requestedEffort: effortResolution.requestedEffort,
+    effectiveEffort: effortResolution.effectiveEffort,
     skillsRoot: resolvedSkillsRoot,
     promptFile: paths.fixPromptFileRel,
     evidenceFile: paths.fixEvidenceFileRel,
@@ -510,30 +561,24 @@ function buildFixerPrompt(options = {}) {
   if (fixerFenceOpts) {
     lines.push(fixerFenceOpts.fenceText);
   }
-  lines.push('## Scope Fence & Target Files');
-  lines.push('Your modifications are strictly enclosed by the scope fence below:');
-  lines.push('- **Permitted target files:**');
-  targetFiles.forEach(f => lines.push(`  - \`${f}\``));
+  lines.push(WORKER_ENVIRONMENT_BLOCK);
   lines.push('');
-  lines.push('- **FORBIDDEN:** Modifying any files outside the target files list is strictly prohibited.');
-  lines.push('- **FORBIDDEN:** Do not run `git commit`, `git push`, or direct version control mutations.');
-  lines.push('');
-
-  if (instructions && instructions.trim()) {
-    lines.push('## Repository Instructions (Project Authority)');
-    lines.push(instructions.trim());
-    lines.push('');
-  }
-
-  lines.push('## Quality Standards (sdw-rules)');
-  lines.push(`Load and apply \`${skillsRoot}/sdw-rules/SKILL.md\`. Apply the minimal, surgical fix that resolves the findings without overengineering.`);
+  const fixerTestPatterns = resolveFixerTestPatterns(options);
+  lines.push(renderTemplate('fixer-scope-fence', {
+    TARGET_FILES: targetFiles.length > 0 ? targetFiles.map(f => `  - \`${f}\``).join('\n') + '\n' : '',
+    TEST_PATTERNS: fixerTestPatterns.map(p => `\`${p}\``).join(', ')
+  }));
   lines.push('');
 
-  if (Array.isArray(traps) && traps.length > 0) {
-    lines.push('## Project Memory Traps (sdw-memory)');
-    traps.forEach(trap => {
-      lines.push(`- **[${trap.slug || 'trap'}]:** ${trap.scenario || ''} -> ${trap.recommendation || trap.rule || ''}`);
-    });
+  pushRepositoryInstructions(lines, instructions);
+
+  lines.push(renderTemplate('fixer-quality-standards', { SKILLS_ROOT: skillsRoot }));
+  lines.push('');
+
+  pushTraps(lines, traps, '## Project Memory Traps (sdw-memory)');
+
+  if (options.projectContext) {
+    lines.push(String(options.projectContext).trim());
     lines.push('');
   }
 
@@ -554,23 +599,53 @@ function buildFixerPrompt(options = {}) {
     lines.push('');
   });
 
-  lines.push('## Instructions');
-  lines.push('1. Surgically edit only the permitted target files to resolve the reported findings.');
-  lines.push('2. Run verification checks to confirm fixes are correct and no regressions exist.');
-  lines.push('3. Write the evidence JSON with changed files, verification results, and remediation summary.');
+  lines.push(renderTemplate('fixer-reaudit'));
+  lines.push('');
 
-  return lines.join('\n');
+  lines.push(renderTemplate('fixer-instructions'));
+  lines.push('');
+  const exampleFindingIds = findings.map(f => f.id).filter(Boolean);
+  const evidenceExample = {
+    runId,
+    iteration,
+    modifiedFiles: ['path/to/modified-file.js'],
+    findingsFixed: exampleFindingIds.length > 0 ? exampleFindingIds : ['CR-001'],
+    verification: {
+      passed: true,
+      commands: ['<exact verification command you ran>']
+    },
+    summary: '<one-sentence remediation summary>'
+  };
+  lines.push(renderTemplate('fixer-evidence-schema', { EVIDENCE_JSON: JSON.stringify(evidenceExample, null, 2) }));
+
+  const identity = resolveDispatchIdentity('review_fixer', {
+    config: options.config,
+    llmConfig: options.llmConfig,
+    model: options.model,
+    effort: options.effort,
+    requestedEffort: options.requestedEffort !== undefined ? options.requestedEffort : undefined,
+    effectiveEffort: options.effectiveEffort !== undefined ? options.effectiveEffort : undefined,
+    provider: options.provider,
+    harness: options.harness || options.harnessAdapter,
+    env: options.env
+  });
+  return prependRoleBrief(lines.join('\n'), identity);
 }
 
 /**
  * Validates that all modified files stay within the target finding scope fence (Spec 00076 AC11, AC12).
+ * Regression test files omitted from the fixer envelope are permitted
+ * (Spec 00102 AC1): files matching the configured test patterns (or
+ * test/**) do not count as violations; non-test files outside the
+ * envelope remain violations.
  */
-function validateFixScope(modifiedFiles = [], targetFiles = []) {
+function validateFixScope(modifiedFiles = [], targetFiles = [], testPatternsOrOptions) {
   const allowedSet = new Set(targetFiles.map(normalizePath));
+  const testPatterns = resolveFixerTestPatterns(testPatternsOrOptions);
   const violations = [];
   modifiedFiles.forEach(file => {
     const normalized = normalizePath(file);
-    if (!allowedSet.has(normalized)) {
+    if (!allowedSet.has(normalized) && !isTestFile(normalized, testPatterns)) {
       violations.push(normalized);
     }
   });
@@ -594,12 +669,29 @@ function isMaxIterationsReached(iteration, maxIterations = DEFAULT_MAX_ITERATION
   return Number(iteration) >= Number(maxIterations);
 }
 
+/**
+ * Spec 00177 AC4/AC5: must-fix findings are open `critical` or `warning`.
+ * Severity aliases (e.g. nitpick -> info) normalize via normalizeSeverity, so
+ * advisory severities never trigger the fix-and-re-review path.
+ */
+function hasMustFixFindings(findings) {
+  if (!Array.isArray(findings)) return false;
+  return findings.some(f => {
+    if (!f || typeof f !== 'object') return false;
+    const status = f.status === undefined || f.status === null ? 'open' : String(f.status).trim().toLowerCase();
+    if (status !== 'open') return false;
+    const severity = normalizeSeverity(f.severity);
+    return severity === 'critical' || severity === 'warning';
+  });
+}
+
 module.exports = {
   DEFAULT_MODE,
   DEFAULT_MAX_ITERATIONS,
   ALLOWED_MODES,
   resolveReviewConfig,
   resolveReviewPaths,
+  normalizeReviewAttempt,
   buildReviewerEnvelope,
   buildReviewerPrompt,
   validateReviewReport,
@@ -607,5 +699,6 @@ module.exports = {
   buildFixerPrompt,
   validateFixScope,
   formatFixCommitMessage,
-  isMaxIterationsReached
+  isMaxIterationsReached,
+  hasMustFixFindings
 };

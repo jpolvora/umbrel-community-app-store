@@ -11,7 +11,7 @@ invocation_names:
 > When this skill is loaded, output "sdw-security-checks loaded."
 > Version: read `version` from `package.json` and render it as `v<version>`; never hardcode the version in this skill.
 
-Deterministic pre-commit secrets, credentials, and PII scanner for Spec-Driven Workflow. Zero external runtime dependencies; uses Node.js 22 standard library regex scanning over git inventories.
+Deterministic pre-commit secrets, credentials, and PII scanner for Spec-Driven Workflow. Zero external runtime dependencies; uses the Node.js 22.20+ standard library regex scanning over git inventories.
 
 > **Rules:** apply [`sdw-rules`](../sdw-rules/SKILL.md) before scanning, committing, or bypassing a gate.
 

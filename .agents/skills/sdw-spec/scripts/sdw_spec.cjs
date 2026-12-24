@@ -5,9 +5,17 @@ const fs = require('fs');
 const path = require('path');
 
 const { initIndex, listIndex, archiveSpec, resolvePaths, latestGroupFile } = require('./spec_index.cjs');
-const { createNewSpec, createSpecRevision, importRemoteSpec } = require('./spec_creator.cjs');
+const { createNewSpec, createSpecRevision, importRemoteSpec, createRemoteIssue } = require('./spec_creator.cjs');
 const { syncIndex } = require('./spec_sync.cjs');
 const { validateFile, SPEC_STATUSES, normalizePriority, SPEC_TYPES, DEFAULT_TYPE, normalizeType } = require('./validate_spec.cjs');
+
+let emitMonitorErrorEvent = () => false;
+try {
+  const _errorEmitter = require('../../sdw-monitor/scripts/error_event_emitter.cjs');
+  if (_errorEmitter && typeof _errorEmitter.emitErrorEvent === 'function') {
+    emitMonitorErrorEvent = _errorEmitter.emitErrorEvent;
+  }
+} catch {}
 
 const SPEC_STATUS_TRANSITIONS = {
   draft: ['awaiting-approval', 'abandoned'],
@@ -32,7 +40,13 @@ function parseArgs(args) {
     json: false,
     dryRun: false,
     order: null,
-    mode: 'authoring'
+    mode: 'authoring',
+    candidatePath: null,
+    candidate: null,
+    inputPath: null,
+    bodyPath: null,
+    invariantsTouched: [],
+    knownConsumers: []
   };
 
   const positional = [];
@@ -59,6 +73,16 @@ function parseArgs(args) {
     else if (arg.startsWith('--slug=')) result.slug = arg.slice(7);
     else if (arg === '--mode') result.mode = args[++i];
     else if (arg.startsWith('--mode=')) result.mode = arg.slice(7);
+    else if (arg === '--candidate') result.candidatePath = args[++i];
+    else if (arg.startsWith('--candidate=')) result.candidatePath = arg.slice('--candidate='.length);
+    else if (arg === '--input') result.inputPath = args[++i];
+    else if (arg.startsWith('--input=')) result.inputPath = arg.slice('--input='.length);
+    else if (arg === '--body-file') result.bodyPath = args[++i];
+    else if (arg.startsWith('--body-file=')) result.bodyPath = arg.slice('--body-file='.length);
+    else if (arg === '--invariants-touched') result.invariantsTouched.push(args[++i]);
+    else if (arg.startsWith('--invariants-touched=')) result.invariantsTouched.push(arg.slice('--invariants-touched='.length));
+    else if (arg === '--known-consumers') result.knownConsumers.push(args[++i]);
+    else if (arg.startsWith('--known-consumers=')) result.knownConsumers.push(arg.slice('--known-consumers='.length));
     else if (!arg.startsWith('-')) positional.push(arg);
   }
 
@@ -75,6 +99,7 @@ Subcommands:
   list                     Display registered specifications with status and validation health
   new <requirements>      Synthesize canonical specification with autoincremented numerical prefix
   import                   Import remote tracker item from GitHub or Azure DevOps
+  issue create             Create a remote SCM issue through the shared two-layer path (--input <structured.json> or --body-file <body.md>)
   update <slug>            Write a new versioned revision (000NN-vNN-slug.md); original untouched
   sync                     Reconcile index.specs.md against on-disk files and orchestrator run states
   validate <specPath>      Validate frontmatter, section hierarchy, and strict EARS syntax
@@ -91,6 +116,9 @@ Options:
   --order=priority         Order rows by priority rank (high, medium, low), archived last
   --provider <name>        SCM provider for import (github, azure-devops)
   --id <id>                Work item or issue ID for remote import
+  --candidate <path>       Retro candidate JSON whose invariantsTouched/knownConsumers hints import lifts
+  --invariants-touched <h> Retro invariant hint for import (repeatable)
+  --known-consumers <h>    Known-consumer hint for import (repeatable)
   --title <title>          Explicit title for newly synthesized specification
   --slug <slug>            Explicit slug for newly synthesized specification
   --mode <mode>            Validation mode (authoring | compat, default: authoring)
@@ -254,6 +282,10 @@ function cmdNew(options) {
 
 async function cmdImport(options) {
   try {
+    if (options.candidatePath && !options.candidate) {
+      const candidateFile = path.resolve(options.candidatePath);
+      options.candidate = JSON.parse(fs.readFileSync(candidateFile, 'utf8'));
+    }
     const imported = await importRemoteSpec(options);
     if (options.json) {
       console.log(JSON.stringify({ status: 'ok', ...imported }, null, 2));
@@ -267,10 +299,71 @@ async function cmdImport(options) {
     }
     return 0;
   } catch (err) {
+    emitMonitorErrorEvent({
+      skill: 'sdw-spec',
+      eventType: 'skill_anomaly',
+      severity: 'error',
+      category: 'skill_anomaly',
+      exitCode: 1,
+      message: err && err.message ? err.message : String(err),
+      context: { source: 'cmdImport' }
+    }, { root: options && options.root });
     if (options.json) {
       console.log(JSON.stringify({ status: 'error', error: err.message }, null, 2));
     } else {
       console.error(`[sdw-spec import] ${err.message}`);
+    }
+    return 1;
+  }
+}
+
+// Spec 00172 AC1/AC5: remote-only SCM issue creation. Structured input
+// (JSON: title, Part 1 fields, steps, acceptance criteria, invariants,
+// negative scenarios, validation commands) or a verbatim --body-file is
+// rendered/validated by createRemoteIssue() before any provider call;
+// nothing is written locally. This is the single create surface the
+// sdw-router delegates to during active runs.
+async function cmdIssue(options) {
+  try {
+    if (options.target && options.target !== 'create') {
+      throw new Error('Usage: sdw_spec.cjs issue create [--input <structured.json>] [--body-file <body.md>] [--provider <github|ado>] [--root <dir>] [--json]');
+    }
+    let input = {};
+    if (options.inputPath) {
+      input = JSON.parse(fs.readFileSync(path.resolve(options.inputPath), 'utf8'));
+    }
+    const body = options.bodyPath
+      ? fs.readFileSync(path.resolve(options.bodyPath), 'utf8')
+      : input.body;
+    const created = await createRemoteIssue({
+      ...input,
+      ...(body ? { body } : {}),
+      root: options.root || input.root,
+      provider: options.provider || input.provider,
+      scmProvider: options.scmProvider || input.scmProvider,
+      title: options.title || input.title,
+      type: options.type || input.type,
+    });
+    if (options.json) {
+      console.log(JSON.stringify({ status: 'ok', ...created }, null, 2));
+    } else {
+      console.log(`[sdw-spec issue] Created remote issue #${created.id} (${created.title}): ${created.url}`);
+    }
+    return 0;
+  } catch (err) {
+    emitMonitorErrorEvent({
+      skill: 'sdw-spec',
+      eventType: 'skill_anomaly',
+      severity: 'error',
+      category: 'skill_anomaly',
+      exitCode: 1,
+      message: err && err.message ? err.message : String(err),
+      context: { source: 'cmdIssue' }
+    }, { root: options && options.root });
+    if (options.json) {
+      console.log(JSON.stringify({ status: 'error', error: err.message }, null, 2));
+    } else {
+      console.error(`[sdw-spec issue] ${err.message}`);
     }
     return 1;
   }
@@ -294,6 +387,15 @@ function cmdSync(options) {
     }
     return 0;
   } catch (err) {
+    emitMonitorErrorEvent({
+      skill: 'sdw-spec',
+      eventType: 'skill_anomaly',
+      severity: 'error',
+      category: 'skill_anomaly',
+      exitCode: 1,
+      message: err && err.message ? err.message : String(err),
+      context: { source: 'cmdSync' }
+    }, { root: options && options.root });
     console.error(`[sdw-spec sync] Error: ${err.message}`);
     return 1;
   }
@@ -338,6 +440,15 @@ function cmdValidate(options) {
     }
     return result.ok ? 0 : 1;
   } catch (err) {
+    emitMonitorErrorEvent({
+      skill: 'sdw-spec',
+      eventType: 'skill_anomaly',
+      severity: 'error',
+      category: 'skill_anomaly',
+      exitCode: 1,
+      message: err && err.message ? err.message : String(err),
+      context: { source: 'cmdValidate' }
+    }, { root: options && options.root });
     console.error(`ERROR: ${err.message}`);
     return 1;
   }
@@ -363,6 +474,15 @@ function cmdUpdate(options) {
     }
     return 0;
   } catch (err) {
+    emitMonitorErrorEvent({
+      skill: 'sdw-spec',
+      eventType: 'skill_anomaly',
+      severity: 'error',
+      category: 'skill_anomaly',
+      exitCode: 1,
+      message: err && err.message ? err.message : String(err),
+      context: { source: 'cmdUpdate' }
+    }, { root: options && options.root });
     if (options.json) {
       console.log(JSON.stringify({ status: 'error', error: err.message }, null, 2));
     } else {
@@ -388,6 +508,15 @@ function cmdArchive(options) {
     }
     return 0;
   } catch (err) {
+    emitMonitorErrorEvent({
+      skill: 'sdw-spec',
+      eventType: 'skill_anomaly',
+      severity: 'error',
+      category: 'skill_anomaly',
+      exitCode: 1,
+      message: err && err.message ? err.message : String(err),
+      context: { source: 'cmdArchive' }
+    }, { root: options && options.root });
     if (options.json) {
       console.log(JSON.stringify({ status: 'error', error: err.message }, null, 2));
     } else {
@@ -491,6 +620,9 @@ async function main() {
     case 'import':
       code = await cmdImport(options);
       break;
+    case 'issue':
+      code = await cmdIssue(options);
+      break;
     case 'update':
       code = cmdUpdate(options);
       break;
@@ -525,6 +657,7 @@ module.exports = {
   cmdList,
   cmdNew,
   cmdImport,
+  cmdIssue,
   cmdUpdate,
   cmdSync,
   cmdValidate,
